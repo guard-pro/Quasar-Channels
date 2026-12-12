@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>ChannelsQuasar</AssemblyName>
+    <RootNamespace>ChannelsQuasar</RootNamespace>
+    <ApplicationIcon>Assets/Channels.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Assets/flags.png" LogicalName="ChannelsQuasar.Assets.flags.png" />
+    <EmbeddedResource Include="Assets/countries.tsv" LogicalName="ChannelsQuasar.Assets.countries.tsv" />
+    <EmbeddedResource Include="Assets/Channels.ico" LogicalName="ChannelsQuasar.Assets.Channels.ico" />
+  </ItemGroup>
+</Project>
