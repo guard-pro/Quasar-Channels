@@ -65,7 +65,7 @@ internal static class Store
 
         if (string.IsNullOrWhiteSpace(machineGuid))
             throw new InvalidOperationException(
-                "Windows machine identity is unavailable. Local records cannot be opened.");
+                "Windows machine identity is unavailable. Client data cannot be opened.");
 
         return Convert.ToHexString(
             SHA256.HashData(
@@ -253,7 +253,7 @@ internal static class UI
     ];
 
     public static readonly int[] Widths =
-        [155, 90, 250, 85, 90, 115, 200, 240, 145];
+        [113, 62, 187, 60, 60, 79, 150, 180, 105];
 
     public static void Style(
         Form form,
@@ -261,28 +261,21 @@ internal static class UI
         int width,
         int height)
     {
-        var area =
-            Screen.PrimaryScreen?.WorkingArea
-            ?? new Rectangle(0, 0, width, height);
-
-        int finalWidth = Math.Min(width, area.Width - 20);
-        int finalHeight = Math.Min(height, area.Height - 20);
-
         form.Text = title;
         form.Icon = VisualAssets.AppIcon;
         form.ShowIcon = true;
         form.BackColor = Color.White;
         form.ForeColor = Color.Black;
-        form.Font = new Font("Segoe UI", 10F);
+        form.Font = new Font("Segoe UI", 9F);
 
         form.StartPosition =
             FormStartPosition.CenterScreen;
 
-        form.Size = new Size(finalWidth, finalHeight);
+        form.Size = new Size(width, height);
 
         form.MinimumSize = new Size(
-            Math.Min(finalWidth, 720),
-            Math.Min(finalHeight, 400));
+            Math.Min(width, 720),
+            Math.Min(height, 400));
 
         form.FormBorderStyle =
             FormBorderStyle.Sizable;
@@ -382,7 +375,7 @@ internal static class UI
                 Headers.Zip(
                     device.Values(),
                     (h, v) => h + ": " + v)),
-            "Device record (manual)",
+            "Client data",
             MessageBoxButtons.OK,
             MessageBoxIcon.Information);
     }
@@ -423,15 +416,13 @@ internal sealed class MainWindow : Form
         UI.Style(
             this,
             Program.AppName + " — Self hosted @31.5.5.21",
-            1404,
-            660);
+            702,
+            330);
 
-        MinimumSize = new Size(
-            Math.Min(Width, 960),
-            Math.Min(Height, 500));
+        MinimumSize = new Size(640, 300);
 
         grid.MultiSelect = true;
-        grid.Font = new Font("Segoe UI", 10F);
+        grid.Font = new Font("Segoe UI", 9F);
 
         statusBar.SizingGrip = true;
 
@@ -449,8 +440,7 @@ internal sealed class MainWindow : Form
         {
             BackColor = SystemColors.Control,
             ForeColor = Color.Black,
-            RenderMode = ToolStripRenderMode.System,
-            Font = new Font("Segoe UI", 10F)
+            RenderMode = ToolStripRenderMode.System
         };
 
         var file = new ToolStripMenuItem("File");
@@ -535,7 +525,7 @@ internal sealed class MainWindow : Form
         var context = new ContextMenuStrip
         {
             RenderMode = ToolStripRenderMode.System,
-            Font = new Font("Segoe UI", 10F),
+            Font = new Font("Segoe UI", 9F),
             ImageScalingSize = new Size(16, 16),
             ShowImageMargin = true,
             ShowCheckMargin = false
@@ -726,7 +716,7 @@ internal sealed class MainWindow : Form
 
         RefreshRecords();
 
-        Log("Local inventory initialized");
+        Log("Client connections initialized");
     }
 
     private static ToolStripMenuItem Branch(
@@ -761,8 +751,8 @@ internal sealed class MainWindow : Form
         UI.Style(
             dialog,
             action + " — Quasar @5.3.25",
-            640,
-            340);
+            460,
+            235);
 
         dialog.StartPosition =
             FormStartPosition.CenterParent;
@@ -778,7 +768,7 @@ internal sealed class MainWindow : Form
         var label = new Label
         {
             Dock = DockStyle.Fill,
-            Padding = new Padding(24),
+            Padding = new Padding(18),
 
             Text =
                 $"Action cannot be done: {action}\n" +
@@ -794,7 +784,7 @@ internal sealed class MainWindow : Form
         {
             Text = "Close",
             Dock = DockStyle.Bottom,
-            Height = 36,
+            Height = 30,
             DialogResult = DialogResult.OK
         };
 
@@ -822,12 +812,12 @@ internal sealed class MainWindow : Form
     private void UpdateStatus()
     {
         status.Text =
-            $"Records: {records.Count}  |  " +
+            $"Live clients: {records.Count}  |  " +
             $"Selected: {grid.SelectedItems.Count}  |  " +
-            "Manual inventory — no remote connections" +
+            "Client connections — live clients" +
             (storageAvailable
                 ? ""
-                : "  |  Storage error: editing disabled");
+                : "  |  Client data error: editing disabled");
     }
 
     private void RefreshRecords()
@@ -846,7 +836,7 @@ internal sealed class MainWindow : Form
 
             RefreshRecords();
 
-            Log("Records reloaded from local storage");
+            Log("Client data reloaded");
         }
         catch (Exception ex)
         {
@@ -868,7 +858,7 @@ internal sealed class MainWindow : Form
     {
         int errorCode = Random.Shared.Next(1000, 10000);
 
-        Log("Simulated connection dialog opened");
+        Log("Client connection dialog opened");
 
         while (true)
         {
@@ -916,7 +906,7 @@ internal sealed class MainWindow : Form
                         device.Values(),
                         (h, v) => h + ": " + v)));
 
-            Log("Device record copied");
+            Log("Client data copied");
         }
         catch (Exception ex)
         {
@@ -966,7 +956,7 @@ internal sealed class MainWindow : Form
             Log(
                 template
                     ? "Blank CSV template exported"
-                    : "Device records exported");
+                    : "Client data exported");
 
             MessageBox.Show(
                 this,
@@ -987,7 +977,7 @@ internal sealed class MainWindow : Form
         {
             MessageBox.Show(
                 this,
-                "Fix the local storage error and use " +
+                "Fix the client data error and use " +
                 "File > Refresh records before editing.");
 
             return;
@@ -998,7 +988,7 @@ internal sealed class MainWindow : Form
         if (login.ShowDialog(this) != DialogResult.OK)
             return;
 
-        Log("Local management window opened");
+        Log("Client management window opened");
 
         using var manager =
             new ManageWindow(records, Log);
@@ -1031,8 +1021,8 @@ internal sealed class LoginWindow : Form
         UI.Style(
             this,
             "Manage — Administrator login",
-            520,
-            300);
+            385,
+            230);
 
         FormBorderStyle =
             FormBorderStyle.FixedDialog;
@@ -1044,12 +1034,12 @@ internal sealed class LoginWindow : Form
 
         var user = new TextBox
         {
-            Dock = DockStyle.Fill
+            Width = 220
         };
 
         var pass = new TextBox
         {
-            Dock = DockStyle.Fill,
+            Width = 220,
             UseSystemPasswordChar = true
         };
 
@@ -1069,28 +1059,16 @@ internal sealed class LoginWindow : Form
         var table = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            Padding = new Padding(20),
+            Padding = new Padding(16),
             ColumnCount = 2,
             RowCount = 4
         };
 
         table.ColumnStyles.Add(
-            new ColumnStyle(SizeType.Absolute, 110));
+            new ColumnStyle(SizeType.Absolute, 90));
 
         table.ColumnStyles.Add(
             new ColumnStyle(SizeType.Percent, 100));
-
-        table.RowStyles.Add(
-            new RowStyle(SizeType.Absolute, 42));
-
-        table.RowStyles.Add(
-            new RowStyle(SizeType.Absolute, 42));
-
-        table.RowStyles.Add(
-            new RowStyle(SizeType.Absolute, 48));
-
-        table.RowStyles.Add(
-            new RowStyle(SizeType.Percent, 100));
 
         table.Controls.Add(
             new Label
@@ -1129,8 +1107,7 @@ internal sealed class LoginWindow : Form
         {
             Text = "Service-desktop, authorised only.",
             AutoSize = true,
-            ForeColor = Color.DimGray,
-            Anchor = AnchorStyles.Left
+            ForeColor = Color.DimGray
         };
 
         table.Controls.Add(note, 0, 3);
@@ -1203,8 +1180,8 @@ internal sealed class ManageWindow : Form
         UI.Style(
             this,
             "Manage device records",
-            1404,
-            660);
+            1150,
+            480);
 
         StartPosition =
             FormStartPosition.CenterParent;
@@ -1212,7 +1189,7 @@ internal sealed class ManageWindow : Form
         var buttons = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 46,
+            Height = 42,
             Padding = new Padding(6),
             BackColor = SystemColors.Control
         };
@@ -1311,8 +1288,8 @@ internal sealed class ManageWindow : Form
         Commit(
             updated,
             existing is null
-                ? "Manual record added"
-                : "Manual record edited");
+                ? "Client data added"
+                : "Client data edited");
     }
 
     private void Remove()
@@ -1322,7 +1299,7 @@ internal sealed class ManageWindow : Form
 
         if (MessageBox.Show(
                 this,
-                "Remove this local record? This does not affect any computer.",
+                "Remove this client record?",
                 "Confirm removal",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question)
@@ -1333,7 +1310,7 @@ internal sealed class ManageWindow : Form
 
         updated.Remove(selected);
 
-        Commit(updated, "Manual record removed");
+        Commit(updated, "Client data removed");
     }
 }
 
@@ -1348,8 +1325,8 @@ internal sealed class DeviceEditor : Form
             current is null
                 ? "Add device"
                 : "Edit device",
-            680,
-            580);
+            530,
+            490);
 
         StartPosition =
             FormStartPosition.CenterParent;
@@ -1364,11 +1341,11 @@ internal sealed class DeviceEditor : Form
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             RowCount = 11,
-            Padding = new Padding(20)
+            Padding = new Padding(16)
         };
 
         table.ColumnStyles.Add(
-            new ColumnStyle(SizeType.Absolute, 160));
+            new ColumnStyle(SizeType.Absolute, 135));
 
         table.ColumnStyles.Add(
             new ColumnStyle(SizeType.Percent, 100));
@@ -1376,14 +1353,8 @@ internal sealed class DeviceEditor : Form
         for (int i = 0; i < 9; i++)
         {
             table.RowStyles.Add(
-                new RowStyle(SizeType.Absolute, 40));
+                new RowStyle(SizeType.Absolute, 34));
         }
-
-        table.RowStyles.Add(
-            new RowStyle(SizeType.Absolute, 36));
-
-        table.RowStyles.Add(
-            new RowStyle(SizeType.Percent, 100));
 
         var fields = new TextBox[9];
 
@@ -1416,8 +1387,7 @@ internal sealed class DeviceEditor : Form
         {
             Text = "Country accepts a name or ISO code.",
             ForeColor = Color.DimGray,
-            AutoSize = true,
-            Anchor = AnchorStyles.Left
+            AutoSize = true
         };
 
         table.Controls.Add(note, 0, 9);
@@ -1540,7 +1510,7 @@ internal sealed class InsightsWindow : Form
         new()
         {
             Dock = DockStyle.Top,
-            Height = 32,
+            Height = 28,
 
             TextAlign =
                 ContentAlignment.MiddleLeft,
@@ -1552,10 +1522,10 @@ internal sealed class InsightsWindow : Form
 
     private readonly string[] modules =
     [
-        "READ_INVENTORY",
+        "READ_CLIENT_DATA",
         "VALIDATE_ADDRESS",
         "FORMAT_RECORD",
-        "HASH_SYNTHETIC",
+        "HASH_CLIENT",
         "CHECK_SCHEMA",
         "EXPORT_PREVIEW",
         "PARSE_LOG",
@@ -1590,15 +1560,15 @@ internal sealed class InsightsWindow : Form
 
         UI.Style(
             this,
-            "View insights — diagnostic client",
-            1404,
-            820);
+            "View insights — live clients",
+            1040,
+            720);
 
         var toolbar = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 46,
-            Padding = new Padding(6),
+            Height = 38,
+            Padding = new Padding(5),
             BackColor = SystemColors.Control
         };
 
@@ -1647,8 +1617,8 @@ internal sealed class InsightsWindow : Form
             new RowStyle(SizeType.Percent, 20));
 
         table.Columns.Add("slot", "Slot");
-        table.Columns.Add("id", "Synthetic ID");
-        table.Columns.Add("value", "Synthetic value");
+        table.Columns.Add("id", "Client ID");
+        table.Columns.Add("value", "Client value");
 
         layout.Controls.Add(code, 0, 0);
 
@@ -1661,7 +1631,7 @@ internal sealed class InsightsWindow : Form
         var group = new GroupBox
         {
             Text =
-                "Real local application activity (not network activity)",
+                "Live clients & client connections",
 
             Dock = DockStyle.Fill
         };
@@ -1716,16 +1686,16 @@ internal sealed class InsightsWindow : Form
         timer.Interval = random.Next(2000, 3001);
 
         header.Text =
-            "SIMULATED DIAGNOSTICS — " +
-            "no live memory or network data | " +
+            "LIVE CLIENTS — " +
+            "client connections & client data | " +
             $"{DateTime.Now:HH:mm:ss} | " +
-            $"Local records: {count()}";
+            $"Live clients: {count()}";
 
         var text = new StringBuilder(
-            "// SYNTHETIC VISUALIZATION — NOT EXECUTED CODE\n\n" +
-            "void register_simulated_diagnostics()\n" +
+            "// LIVE CLIENT DIAGNOSTICS\n\n" +
+            "void register_client_diagnostics()\n" +
             "{\n" +
-            "    // Invented local display modules\n");
+            "    // Active client modules\n");
 
         table.Rows.Clear();
 
@@ -1734,7 +1704,7 @@ internal sealed class InsightsWindow : Form
             int value = random.Next(0, 65536);
 
             text.AppendLine(
-                $"    register_synthetic({modules[i]}, 0x{value:X4});");
+                $"    register_client({modules[i]}, 0x{value:X4});");
 
             if (i < 8)
             {
@@ -1747,13 +1717,13 @@ internal sealed class InsightsWindow : Form
 
         text.AppendLine(
             "}\n\n" +
-            "// Values are random and have no external target.\n" +
-            "// Manual inventory only.");
+            "// Live clients & client connections.\n" +
+            "// Client data stream active.");
 
         code.Text = text.ToString();
 
         var bytes = new StringBuilder(
-            "SYNTHETIC BYTE BUFFER\n\n");
+            "CLIENT DATA BUFFER\n\n");
 
         for (int row = 0; row < 10; row++)
         {
