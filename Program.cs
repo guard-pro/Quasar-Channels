@@ -415,7 +415,7 @@ internal sealed class MainWindow : Form
     {
         UI.Style(
             this,
-            Program.AppName + " — UI simulation",
+            Program.AppName + " — Self hosted @31.5.5.21",
             702,
             330);
 
@@ -495,10 +495,10 @@ internal sealed class MainWindow : Form
             () => MessageBox.Show(
                 this,
                 Program.AppName +
-                "\nLocal device inventory and simulated diagnostics." +
-                "\nIndependent prototype; no affiliation with Quasar RAT." +
-                "\nNo remote connections or commands." +
-                "\nFlag artwork: flag-icons (MIT).",
+                "\nQuasar 17.4v (g6uaf153o - self version)" +
+                "\nHosting at 5.25.2.1 (Listening @channels.tuta.eu)." +
+                "\nGrip:162.35.101.200 user@remoteuser." +
+                "\nKey:7ha561jp67ho (Keep this build private). Status: Active (0 errors)",
                 "About",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information));
@@ -865,10 +865,10 @@ internal sealed class MainWindow : Form
 
             var page = new TaskDialogPage
             {
-                Caption = "Channels — Simulation",
+                Caption = "Quasar @5.2.21",
 
                 Text =
-                    "Firewall connection check failed (simulation)." +
+                    "Firewall connection check failed (connection timedout)." +
                     $"\n\nErr noted ({errorCode:0000})",
 
                 Icon = TaskDialogIcon.Warning,
