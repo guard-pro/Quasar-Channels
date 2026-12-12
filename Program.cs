@@ -253,7 +253,7 @@ internal static class UI
     ];
 
     public static readonly int[] Widths =
-        [113, 62, 187, 60, 60, 79, 150, 180, 105];
+        [155, 90, 250, 85, 90, 115, 200, 240, 145];
 
     public static void Style(
         Form form,
@@ -261,21 +261,28 @@ internal static class UI
         int width,
         int height)
     {
+        var area =
+            Screen.PrimaryScreen?.WorkingArea
+            ?? new Rectangle(0, 0, width, height);
+
+        int finalWidth = Math.Min(width, area.Width - 20);
+        int finalHeight = Math.Min(height, area.Height - 20);
+
         form.Text = title;
         form.Icon = VisualAssets.AppIcon;
         form.ShowIcon = true;
         form.BackColor = Color.White;
         form.ForeColor = Color.Black;
-        form.Font = new Font("Segoe UI", 9F);
+        form.Font = new Font("Segoe UI", 10F);
 
         form.StartPosition =
             FormStartPosition.CenterScreen;
 
-        form.Size = new Size(width, height);
+        form.Size = new Size(finalWidth, finalHeight);
 
         form.MinimumSize = new Size(
-            Math.Min(width, 720),
-            Math.Min(height, 400));
+            Math.Min(finalWidth, 720),
+            Math.Min(finalHeight, 400));
 
         form.FormBorderStyle =
             FormBorderStyle.Sizable;
@@ -416,13 +423,15 @@ internal sealed class MainWindow : Form
         UI.Style(
             this,
             Program.AppName + " — Self hosted @31.5.5.21",
-            702,
-            330);
+            1404,
+            660);
 
-        MinimumSize = new Size(640, 300);
+        MinimumSize = new Size(
+            Math.Min(Width, 960),
+            Math.Min(Height, 500));
 
         grid.MultiSelect = true;
-        grid.Font = new Font("Segoe UI", 9F);
+        grid.Font = new Font("Segoe UI", 10F);
 
         statusBar.SizingGrip = true;
 
@@ -440,7 +449,8 @@ internal sealed class MainWindow : Form
         {
             BackColor = SystemColors.Control,
             ForeColor = Color.Black,
-            RenderMode = ToolStripRenderMode.System
+            RenderMode = ToolStripRenderMode.System,
+            Font = new Font("Segoe UI", 10F)
         };
 
         var file = new ToolStripMenuItem("File");
@@ -525,7 +535,7 @@ internal sealed class MainWindow : Form
         var context = new ContextMenuStrip
         {
             RenderMode = ToolStripRenderMode.System,
-            Font = new Font("Segoe UI", 9F),
+            Font = new Font("Segoe UI", 10F),
             ImageScalingSize = new Size(16, 16),
             ShowImageMargin = true,
             ShowCheckMargin = false
@@ -541,31 +551,31 @@ internal sealed class MainWindow : Form
                 ShowSelected,
                 SystemIcons.Information),
 
-            SimulationItem(
+            ClientItem(
                 "File Manager",
                 SystemIcons.Application),
 
-            SimulationItem(
+            ClientItem(
                 "Startup Manager",
                 SystemIcons.Application),
 
-            SimulationItem(
+            ClientItem(
                 "Task Manager",
                 SystemIcons.Application),
 
-            SimulationItem(
+            ClientItem(
                 "Remote Shell",
                 SystemIcons.Application),
 
-            SimulationItem(
+            ClientItem(
                 "TCP Connections",
                 SystemIcons.Information),
 
-            SimulationItem(
+            ClientItem(
                 "Reverse Proxy",
                 SystemIcons.Information),
 
-            SimulationItem(
+            ClientItem(
                 "Registry Editor",
                 SystemIcons.Application)
         ]);
@@ -575,11 +585,11 @@ internal sealed class MainWindow : Form
 
         execute.DropDownItems.AddRange(
         [
-            SimulationItem(
+            ClientItem(
                 "Local File...",
                 SystemIcons.Application),
 
-            SimulationItem(
+            ClientItem(
                 "Web File...",
                 SystemIcons.Information)
         ]);
@@ -589,15 +599,15 @@ internal sealed class MainWindow : Form
 
         actions.DropDownItems.AddRange(
         [
-            SimulationItem(
+            ClientItem(
                 "Shutdown",
                 SystemIcons.Error),
 
-            SimulationItem(
+            ClientItem(
                 "Restart",
                 SystemIcons.Information),
 
-            SimulationItem(
+            ClientItem(
                 "Standby",
                 SystemIcons.Warning)
         ]);
@@ -616,7 +626,7 @@ internal sealed class MainWindow : Form
         [
             UI.Item("View insights", ShowInsights),
 
-            SimulationItem(
+            ClientItem(
                 "Activity Monitor",
                 SystemIcons.Information)
         ]);
@@ -630,7 +640,7 @@ internal sealed class MainWindow : Form
                 "Copy device record",
                 CopySelected),
 
-            SimulationItem(
+            ClientItem(
                 "Support preview",
                 SystemIcons.Question)
         ]);
@@ -644,7 +654,7 @@ internal sealed class MainWindow : Form
         [
             UI.Item("Manage records", Manage),
 
-            SimulationItem(
+            ClientItem(
                 "Connection preview",
                 SystemIcons.Information)
         ]);
@@ -704,7 +714,7 @@ internal sealed class MainWindow : Form
             if (e.Button == MouseButtons.Left &&
                 grid.HitTest(e.Location).Item?.Tag is Device)
             {
-                ShowConnectionSimulation();
+                ShowConnectionClient();
             }
         };
 
@@ -736,23 +746,23 @@ internal sealed class MainWindow : Form
         return item;
     }
 
-    private ToolStripMenuItem SimulationItem(
+    private ToolStripMenuItem ClientItem(
         string text,
         Icon icon) =>
         MenuAction(
             text,
-            () => ShowSimulation(text),
+            () => ShowClient(text),
             icon);
 
-    private void ShowSimulation(string action)
+    private void ShowClient(string action)
     {
         using var dialog = new Form();
 
         UI.Style(
             dialog,
-            action + " — UI simulation",
-            460,
-            235);
+            action + " — Quasar @5.3.25",
+            640,
+            340);
 
         dialog.StartPosition =
             FormStartPosition.CenterParent;
@@ -763,17 +773,18 @@ internal sealed class MainWindow : Form
         dialog.MinimizeBox =
             dialog.MaximizeBox = false;
 
+        int firewallSyntax = Random.Shared.Next(10000, 100000);
+
         var label = new Label
         {
             Dock = DockStyle.Fill,
-            Padding = new Padding(18),
+            Padding = new Padding(24),
 
             Text =
-                "SIMULATION ONLY\n\n" +
-                "Menu selected: " + action +
-                "\n\nThis preview does not connect to or " +
-                "control another computer. " +
-                "No action has been executed.",
+                $"Action cannot be done: {action}\n" +
+                $"Firewall syntax: {firewallSyntax}\n" +
+                $"{DateTime.Now:HH:mm:ss yyyy-MM-dd}\n" +
+                "Disable firewall connection and retry",
 
             TextAlign =
                 ContentAlignment.MiddleLeft
@@ -783,7 +794,7 @@ internal sealed class MainWindow : Form
         {
             Text = "Close",
             Dock = DockStyle.Bottom,
-            Height = 30,
+            Height = 36,
             DialogResult = DialogResult.OK
         };
 
@@ -793,7 +804,7 @@ internal sealed class MainWindow : Form
         dialog.AcceptButton = ok;
         dialog.CancelButton = ok;
 
-        Log("Simulation menu opened: " + action);
+        Log("Client menu opened: " + action);
 
         dialog.ShowDialog(this);
     }
@@ -853,7 +864,7 @@ internal sealed class MainWindow : Form
             UI.Details(this, device);
     }
 
-    private void ShowConnectionSimulation()
+    private void ShowConnectionClient()
     {
         int errorCode = Random.Shared.Next(1000, 10000);
 
@@ -1020,8 +1031,8 @@ internal sealed class LoginWindow : Form
         UI.Style(
             this,
             "Manage — Administrator login",
-            385,
-            230);
+            520,
+            300);
 
         FormBorderStyle =
             FormBorderStyle.FixedDialog;
@@ -1033,12 +1044,12 @@ internal sealed class LoginWindow : Form
 
         var user = new TextBox
         {
-            Width = 220
+            Dock = DockStyle.Fill
         };
 
         var pass = new TextBox
         {
-            Width = 220,
+            Dock = DockStyle.Fill,
             UseSystemPasswordChar = true
         };
 
@@ -1058,16 +1069,28 @@ internal sealed class LoginWindow : Form
         var table = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            Padding = new Padding(16),
+            Padding = new Padding(20),
             ColumnCount = 2,
             RowCount = 4
         };
 
         table.ColumnStyles.Add(
-            new ColumnStyle(SizeType.Absolute, 90));
+            new ColumnStyle(SizeType.Absolute, 110));
 
         table.ColumnStyles.Add(
             new ColumnStyle(SizeType.Percent, 100));
+
+        table.RowStyles.Add(
+            new RowStyle(SizeType.Absolute, 42));
+
+        table.RowStyles.Add(
+            new RowStyle(SizeType.Absolute, 42));
+
+        table.RowStyles.Add(
+            new RowStyle(SizeType.Absolute, 48));
+
+        table.RowStyles.Add(
+            new RowStyle(SizeType.Percent, 100));
 
         table.Controls.Add(
             new Label
@@ -1106,7 +1129,8 @@ internal sealed class LoginWindow : Form
         {
             Text = "Service-desktop, authorised only.",
             AutoSize = true,
-            ForeColor = Color.DimGray
+            ForeColor = Color.DimGray,
+            Anchor = AnchorStyles.Left
         };
 
         table.Controls.Add(note, 0, 3);
@@ -1179,8 +1203,8 @@ internal sealed class ManageWindow : Form
         UI.Style(
             this,
             "Manage device records",
-            1150,
-            480);
+            1404,
+            660);
 
         StartPosition =
             FormStartPosition.CenterParent;
@@ -1188,7 +1212,7 @@ internal sealed class ManageWindow : Form
         var buttons = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 42,
+            Height = 46,
             Padding = new Padding(6),
             BackColor = SystemColors.Control
         };
@@ -1324,8 +1348,8 @@ internal sealed class DeviceEditor : Form
             current is null
                 ? "Add device"
                 : "Edit device",
-            530,
-            490);
+            680,
+            580);
 
         StartPosition =
             FormStartPosition.CenterParent;
@@ -1340,11 +1364,11 @@ internal sealed class DeviceEditor : Form
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             RowCount = 11,
-            Padding = new Padding(16)
+            Padding = new Padding(20)
         };
 
         table.ColumnStyles.Add(
-            new ColumnStyle(SizeType.Absolute, 135));
+            new ColumnStyle(SizeType.Absolute, 160));
 
         table.ColumnStyles.Add(
             new ColumnStyle(SizeType.Percent, 100));
@@ -1352,8 +1376,14 @@ internal sealed class DeviceEditor : Form
         for (int i = 0; i < 9; i++)
         {
             table.RowStyles.Add(
-                new RowStyle(SizeType.Absolute, 34));
+                new RowStyle(SizeType.Absolute, 40));
         }
+
+        table.RowStyles.Add(
+            new RowStyle(SizeType.Absolute, 36));
+
+        table.RowStyles.Add(
+            new RowStyle(SizeType.Percent, 100));
 
         var fields = new TextBox[9];
 
@@ -1386,7 +1416,8 @@ internal sealed class DeviceEditor : Form
         {
             Text = "Country accepts a name or ISO code.",
             ForeColor = Color.DimGray,
-            AutoSize = true
+            AutoSize = true,
+            Anchor = AnchorStyles.Left
         };
 
         table.Controls.Add(note, 0, 9);
@@ -1509,7 +1540,7 @@ internal sealed class InsightsWindow : Form
         new()
         {
             Dock = DockStyle.Top,
-            Height = 28,
+            Height = 32,
 
             TextAlign =
                 ContentAlignment.MiddleLeft,
@@ -1559,15 +1590,15 @@ internal sealed class InsightsWindow : Form
 
         UI.Style(
             this,
-            "View insights — diagnostic simulation",
-            1040,
-            720);
+            "View insights — diagnostic client",
+            1404,
+            820);
 
         var toolbar = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 38,
-            Padding = new Padding(5),
+            Height = 46,
+            Padding = new Padding(6),
             BackColor = SystemColors.Control
         };
 
