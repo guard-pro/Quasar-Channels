@@ -1,0 +1,35 @@
+name: Build Windows App
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare flat country flag images
+        run: |
+          npm install --no-save --package-lock=false flag-icons@7.5.0 sharp@0.34.5
+          node tools/prepare-flags.cjs
+      - name: Publish Windows executable
+        run: dotnet publish ChannelsQuasar.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o output
+      - name: Include asset attribution
+        run: Copy-Item Assets/FLAG-LICENSE.txt output/FLAG-LICENSE.txt
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Channels-Quasar-Windows-x64
+          path: |
+            output/ChannelsQuasar.exe
+            output/FLAG-LICENSE.txt
+          if-no-files-found: error
+          retention-days: 7
