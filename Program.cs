@@ -498,7 +498,8 @@ internal sealed class MainWindow : Form
                 "\nQuasar 17.4v (g6uaf153o - self version)" +
                 "\nHosting at 5.25.2.1 (Listening @channels.tuta.eu)." +
                 "\nGrip:162.35.101.200 user@remoteuser." +
-                "\nKey:7ha561jp67ho (Keep this build private). Status: Active (0 errors)",
+                "\nKey:7ha561jp67ho (Keep this build private)."+
+                "\nStatus: Active (0 errors)",
                 "About",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information));
@@ -868,7 +869,7 @@ internal sealed class MainWindow : Form
                 Caption = "Quasar @5.2.21",
 
                 Text =
-                    "Firewall connection check failed (connection timedout)." +
+                    "Firewall connection check failed (disconnected)." +
                     $"\n\nErr noted ({errorCode:0000})",
 
                 Icon = TaskDialogIcon.Warning,
