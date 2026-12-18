@@ -1,15 +1,18 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Globalization;
-using System.Reflection;
-using System.Text.RegularExpressions;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -190,17 +193,15 @@ internal static class VisualAssets
             var tile = new Bitmap(
                 16,
                 12,
-                System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                PixelFormat.Format32bppArgb);
 
             using (var g = Graphics.FromImage(tile))
             {
                 g.InterpolationMode =
-                    System.Drawing.Drawing2D.InterpolationMode
-                        .HighQualityBicubic;
+                    InterpolationMode.HighQualityBicubic;
 
                 g.PixelOffsetMode =
-                    System.Drawing.Drawing2D.PixelOffsetMode
-                        .HighQuality;
+                    PixelOffsetMode.HighQuality;
 
                 g.DrawImage(
                     atlas,
@@ -234,6 +235,95 @@ internal static class VisualAssets
             return code;
 
         return "unknown";
+    }
+
+    public static ImageList FileIcons { get; } = BuildFileIcons();
+
+    private static ImageList BuildFileIcons()
+    {
+        var list = new ImageList
+        {
+            ColorDepth = ColorDepth.Depth32Bit,
+            ImageSize = new Size(16, 16),
+            TransparentColor = Color.Transparent
+        };
+
+        list.Images.Add("folder", DrawFolderIcon());
+        list.Images.Add("pdf", DrawDocIcon(Color.FromArgb(210, 42, 42), "PDF"));
+        list.Images.Add("txt", DrawDocIcon(Color.FromArgb(100, 116, 139), "TXT"));
+        list.Images.Add("docx", DrawDocIcon(Color.FromArgb(37, 99, 235), "DOC"));
+        list.Images.Add("xlsx", DrawDocIcon(Color.FromArgb(22, 163, 74), "XLS"));
+
+        return list;
+    }
+
+    private static Bitmap DrawFolderIcon()
+    {
+        var bmp = new Bitmap(16, 16, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.Transparent);
+
+        using var tabBrush = new SolidBrush(Color.FromArgb(234, 179, 8));
+        using var bodyBrush = new SolidBrush(Color.FromArgb(250, 204, 21));
+        using var pen = new Pen(Color.FromArgb(180, 130, 8), 1f);
+
+        g.FillRectangle(tabBrush, 1, 3, 6, 3);
+        g.FillRectangle(bodyBrush, 1, 5, 14, 9);
+        g.DrawRectangle(pen, 1, 5, 13, 8);
+        return bmp;
+    }
+
+    private static Bitmap DrawDocIcon(Color badgeColor, string tag)
+    {
+        var bmp = new Bitmap(16, 16, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.Transparent);
+
+        using var paper = new SolidBrush(Color.White);
+        using var border = new Pen(Color.FromArgb(148, 163, 184), 1f);
+        using var badge = new SolidBrush(badgeColor);
+        using var font = new Font("Segoe UI", 4.5F, FontStyle.Bold);
+        using var sf = new StringFormat
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center
+        };
+
+        g.FillRectangle(paper, 2, 1, 12, 14);
+        g.DrawRectangle(border, 2, 1, 11, 13);
+        g.FillRectangle(badge, 2, 8, 12, 6);
+        g.DrawString(tag, font, Brushes.White, new RectangleF(1, 8, 14, 6), sf);
+        return bmp;
+    }
+}
+
+internal static class DeviceSeed
+{
+    public static Random CreateRandom(Device device, string salt)
+    {
+        string key = $"{device.IP}|{device.UserPC}|{device.Tag}|{device.OS}|{salt}";
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));
+        int seed = BitConverter.ToInt32(hash, 0);
+        return new Random(seed);
+    }
+
+    public static string ExtractUser(Device device)
+    {
+        if (string.IsNullOrWhiteSpace(device.UserPC))
+            return "User";
+
+        int at = device.UserPC.IndexOf('@');
+        string user = at > 0 ? device.UserPC[..at] : device.UserPC;
+        string cleaned = Regex.Replace(user.Trim(), @"[^A-Za-z0-9._-]", "");
+        return string.IsNullOrWhiteSpace(cleaned) ? "User" : cleaned;
+    }
+
+    public static string ShortLowerHash10()
+    {
+        byte[] bytes = RandomNumberGenerator.GetBytes(5);
+        return Convert.ToHexString(bytes).ToLowerInvariant();
     }
 }
 
@@ -498,7 +588,7 @@ internal sealed class MainWindow : Form
                 "\nQuasar 17.4v (g6uaf153o - self version)" +
                 "\nHosting at 5.25.2.1 (Listening @channels.tuta.eu)." +
                 "\nGrip:162.35.101.200 user@remoteuser." +
-                "\nKey:7ha561jp67ho (Keep this build private)."+
+                "\nKey:7ha561jp67ho (Keep this build private)." +
                 "\nStatus: Active (0 errors)",
                 "About",
                 MessageBoxButtons.OK,
@@ -609,16 +699,17 @@ internal sealed class MainWindow : Form
             actions
         ]);
 
+        var activityMonitorItem = ClientItem(
+            "Activity Monitor",
+            SystemIcons.Information);
+
         var monitoring =
             Branch("Monitoring", SystemIcons.Information);
 
         monitoring.DropDownItems.AddRange(
         [
             UI.Item("View insights", ShowInsights),
-
-            ClientItem(
-                "Activity Monitor",
-                SystemIcons.Information)
+            activityMonitorItem
         ]);
 
         var support =
@@ -635,6 +726,10 @@ internal sealed class MainWindow : Form
                 SystemIcons.Question)
         ]);
 
+        var connectionPreviewItem = ClientItem(
+            "Connection preview",
+            SystemIcons.Information);
+
         var management =
             Branch(
                 "Client Management",
@@ -643,10 +738,7 @@ internal sealed class MainWindow : Form
         management.DropDownItems.AddRange(
         [
             UI.Item("Manage records", Manage),
-
-            ClientItem(
-                "Connection preview",
-                SystemIcons.Information)
+            connectionPreviewItem
         ]);
 
         var selectAll = UI.Item(
@@ -669,9 +761,12 @@ internal sealed class MainWindow : Form
 
         context.Opening += (_, _) =>
         {
-            administration.Enabled =
-                support.Enabled =
-                    UI.Selected(grid) is not null;
+            bool hasSingle = UI.Selected(grid) is not null;
+
+            administration.Enabled = hasSingle;
+            support.Enabled = hasSingle;
+            activityMonitorItem.Enabled = hasSingle;
+            connectionPreviewItem.Enabled = hasSingle;
 
             selectAll.Enabled =
                 grid.Items.Count > 0;
@@ -702,9 +797,9 @@ internal sealed class MainWindow : Form
         grid.MouseClick += (_, e) =>
         {
             if (e.Button == MouseButtons.Left &&
-                grid.HitTest(e.Location).Item?.Tag is Device)
+                grid.HitTest(e.Location).Item?.Tag is Device device)
             {
-                ShowConnectionClient();
+                OpenConnectedSession(device);
             }
         };
 
@@ -741,62 +836,53 @@ internal sealed class MainWindow : Form
         Icon icon) =>
         MenuAction(
             text,
-            () => ShowClient(text),
+            () => OpenEntryTool(text),
             icon);
 
-    private void ShowClient(string action)
+    private void OpenConnectedSession(Device device)
     {
-        using var dialog = new Form();
+        Log($"Opened session window: {device.IP}");
+        var window = new ConnectedClientWindow(device);
+        window.Show(this);
+    }
 
-        UI.Style(
-            dialog,
-            action + " — Quasar @5.3.25",
-            460,
-            235);
+    private void OpenEntryTool(string action)
+    {
+        if (UI.Selected(grid) is not Device device)
+            return;
 
-        dialog.StartPosition =
-            FormStartPosition.CenterParent;
+        Log($"Client tool opened: {action} ({device.IP})");
 
-        dialog.FormBorderStyle =
-            FormBorderStyle.FixedDialog;
-
-        dialog.MinimizeBox =
-            dialog.MaximizeBox = false;
-
-        int firewallSyntax = Random.Shared.Next(10000, 100000);
-
-        var label = new Label
+        Form window = action switch
         {
-            Dock = DockStyle.Fill,
-            Padding = new Padding(18),
+            "File Manager" or "Local File..." or "Web File..." =>
+                new FileManagerWindow(device, action),
 
-            Text =
-                $"Action cannot be done: {action}\n" +
-                $"Firewall syntax: {firewallSyntax}\n" +
-                $"{DateTime.Now:HH:mm:ss yyyy-MM-dd}\n" +
-                "Disable firewall connection and retry",
+            "Remote Shell" or "Reverse Proxy" or "Shutdown" or "Restart" or "Standby" or "Connection preview" =>
+                new TerminalWindow(device, action),
 
-            TextAlign =
-                ContentAlignment.MiddleLeft
+            "TCP Connections" =>
+                new TcpConnectionsWindow(device),
+
+            "Task Manager" =>
+                new TaskManagerWindow(device),
+
+            "Startup Manager" =>
+                new StartupManagerWindow(device),
+
+            "Registry Editor" =>
+                new RegistryEditorWindow(device),
+
+            "Activity Monitor" =>
+                new ActivityMonitorWindow(device),
+
+            "Support preview" =>
+                new SupportPreviewWindow(device),
+
+            _ => new TerminalWindow(device, action)
         };
 
-        var ok = new Button
-        {
-            Text = "Close",
-            Dock = DockStyle.Bottom,
-            Height = 30,
-            DialogResult = DialogResult.OK
-        };
-
-        dialog.Controls.Add(label);
-        dialog.Controls.Add(ok);
-
-        dialog.AcceptButton = ok;
-        dialog.CancelButton = ok;
-
-        Log("Client menu opened: " + action);
-
-        dialog.ShowDialog(this);
+        window.Show(this);
     }
 
     private void Log(string message)
@@ -852,44 +938,6 @@ internal sealed class MainWindow : Form
     {
         if (UI.Selected(grid) is Device device)
             UI.Details(this, device);
-    }
-
-    private void ShowConnectionClient()
-    {
-        int errorCode = Random.Shared.Next(1000, 10000);
-
-        Log("Client connection dialog opened");
-
-        while (true)
-        {
-            var ok = TaskDialogButton.OK;
-            var retry = TaskDialogButton.Retry;
-
-            var page = new TaskDialogPage
-            {
-                Caption = "Quasar @5.2.21",
-
-                Text =
-                    "Firewall connection check failed (disconnected)." +
-                    $"\n\nErr noted ({errorCode:0000})",
-
-                Icon = TaskDialogIcon.Warning,
-
-                AllowCancel = true,
-
-                DefaultButton = ok
-            };
-
-            page.Buttons.Add(ok);
-            page.Buttons.Add(retry);
-
-            if (TaskDialog.ShowDialog(
-                    this,
-                    page,
-                    TaskDialogStartupLocation.CenterOwner)
-                != retry)
-                break;
-        }
     }
 
     private void CopySelected()
@@ -1011,6 +1059,1167 @@ internal sealed class MainWindow : Form
             () => events.ToArray());
 
         insights.Show(this);
+    }
+}
+
+internal sealed class WindowsBufferingSpinner : Control
+{
+    private readonly System.Windows.Forms.Timer animTimer = new() { Interval = 16 };
+    private readonly Stopwatch clock = Stopwatch.StartNew();
+
+    private const int DotCount = 5;
+    private const double CycleSeconds = 3.2;
+    private const double DotDelaySeconds = 0.17;
+    private const double ActiveSpanSeconds = 2.35;
+
+    public WindowsBufferingSpinner()
+    {
+        SetStyle(
+            ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.UserPaint |
+            ControlStyles.ResizeRedraw |
+            ControlStyles.SupportsTransparentBackColor,
+            true);
+
+        BackColor = Color.Transparent;
+        Size = new Size(64, 64);
+
+        animTimer.Tick += (_, _) => Invalidate();
+        animTimer.Start();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+        float cx = Width / 2f;
+        float cy = Height / 2f;
+        float radius = Math.Min(Width, Height) * 0.36f;
+        float dotRadius = Math.Max(2.6f, Math.Min(Width, Height) * 0.055f);
+
+        double elapsed = clock.Elapsed.TotalSeconds % CycleSeconds;
+
+        for (int i = 0; i < DotCount; i++)
+        {
+            double tLocal = elapsed - (i * DotDelaySeconds);
+            if (tLocal < 0 || tLocal > ActiveSpanSeconds)
+                continue;
+
+            double p = tLocal / ActiveSpanSeconds; // 0..1
+
+            // Authentic Windows ease-in-out orbital acceleration across two revolutions
+            double eased = p < 0.5
+                ? 0.5 * (1.0 - Math.Cos(Math.PI * (p * 2.0))) * 0.5
+                : 0.5 + 0.5 * (1.0 - Math.Cos(Math.PI * ((p - 0.5) * 2.0))) * 0.5;
+
+            // Blend smooth orbital speed with slow apex at top/bottom like Windows ring
+            double angleDeg = 90.0 + (p * 720.0) - (58.0 * Math.Sin(p * Math.PI * 4.0)) + (eased * 0.0);
+            double angleRad = angleDeg * Math.PI / 180.0;
+
+            float x = cx + (float)(radius * Math.Cos(angleRad));
+            float y = cy + (float)(radius * Math.Sin(angleRad));
+
+            double alphaFactor = 1.0;
+            if (p < 0.08)
+                alphaFactor = p / 0.08;
+            else if (p > 0.88)
+                alphaFactor = (1.0 - p) / 0.12;
+
+            int alpha = Math.Clamp((int)(alphaFactor * 255), 0, 255);
+
+            using var brush = new SolidBrush(Color.FromArgb(alpha, Color.White));
+            g.FillEllipse(brush, x - dotRadius, y - dotRadius, dotRadius * 2f, dotRadius * 2f);
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            animTimer.Stop();
+            animTimer.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}
+
+internal sealed class ConnectedClientWindow : Form
+{
+    private static readonly Color WindowsBlue = Color.FromArgb(0, 120, 215);
+
+    private readonly WindowsBufferingSpinner spinner = new()
+    {
+        Size = new Size(64, 64),
+        BackColor = WindowsBlue
+    };
+
+    private readonly Label primaryLabel = new()
+    {
+        Text = "Connecting.. Please wait",
+        AutoSize = true,
+        ForeColor = Color.White,
+        BackColor = WindowsBlue,
+        Font = new Font("Segoe UI", 15F, FontStyle.Regular),
+        TextAlign = ContentAlignment.MiddleCenter
+    };
+
+    private readonly Label delayedLabel = new()
+    {
+        Text = "It's taking longer than usual",
+        AutoSize = true,
+        ForeColor = Color.FromArgb(228, 240, 255),
+        BackColor = WindowsBlue,
+        Font = new Font("Segoe UI", 10.5F, FontStyle.Regular),
+        TextAlign = ContentAlignment.MiddleCenter,
+        Visible = false
+    };
+
+    private readonly System.Windows.Forms.Timer delayTimer = new()
+    {
+        Interval = 300_000 // 5 minutes
+    };
+
+    public ConnectedClientWindow(Device device)
+    {
+        UI.Style(
+            this,
+            $"{device.IP} - Connected",
+            820,
+            520);
+
+        BackColor = WindowsBlue;
+        ForeColor = Color.White;
+        DoubleBuffered = true;
+
+        Controls.Add(spinner);
+        Controls.Add(primaryLabel);
+        Controls.Add(delayedLabel);
+
+        Resize += (_, _) => CenterElements();
+        Shown += (_, _) =>
+        {
+            CenterElements();
+            delayTimer.Start();
+        };
+
+        delayTimer.Tick += (_, _) =>
+        {
+            delayTimer.Stop();
+            delayedLabel.Visible = true;
+            CenterElements();
+        };
+
+        FormClosed += (_, _) =>
+        {
+            delayTimer.Stop();
+            delayTimer.Dispose();
+        };
+
+        CenterElements();
+    }
+
+    private void CenterElements()
+    {
+        int totalHeight = spinner.Height + 18 + primaryLabel.Height +
+                          (delayedLabel.Visible ? 10 + delayedLabel.Height : 0);
+
+        int startY = Math.Max(20, (ClientSize.Height - totalHeight) / 2);
+
+        spinner.Location = new Point(
+            (ClientSize.Width - spinner.Width) / 2,
+            startY);
+
+        primaryLabel.Location = new Point(
+            (ClientSize.Width - primaryLabel.Width) / 2,
+            spinner.Bottom + 18);
+
+        delayedLabel.Location = new Point(
+            (ClientSize.Width - delayedLabel.Width) / 2,
+            primaryLabel.Bottom + 10);
+    }
+}
+
+internal sealed class FileManagerWindow : Form
+{
+    private readonly System.Windows.Forms.Timer errorTimer = new() { Interval = 2000 };
+    private readonly ListView fileList = new();
+    private readonly TextBox pathBox = new();
+
+    private static readonly string[] FolderNames =
+    [
+        "Documents", "Invoices", "Contracts", "Reports", "Exports",
+        "Backups", "Archives", "Receipts", "Templates", "Projects",
+        "Downloads", "Statements", "Work", "Scans"
+    ];
+
+    private static readonly string[] PdfPrefixes =
+    [
+        "Invoice", "Report", "Booking", "Statement", "Summary",
+        "Contract", "Receipt", "Form", "Record", "Audit",
+        "Order", "Schedule", "Brief", "Account"
+    ];
+
+    private static readonly string[] DocPrefixes =
+    [
+        "notes", "log", "draft", "memo", "checklist",
+        "budget", "roster", "manifest", "config", "export"
+    ];
+
+    public FileManagerWindow(Device device, string titlePrefix)
+    {
+        string user = DeviceSeed.ExtractUser(device);
+        string initialPath = titlePrefix == "Web File..."
+            ? $@"C:\Users\{user}\Downloads"
+            : $@"C:\Users\{user}\Desktop";
+
+        UI.Style(
+            this,
+            $"{titlePrefix} — {device.IP} ({device.UserPC})",
+            900,
+            560);
+
+        var topBar = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 38,
+            Padding = new Padding(8, 6, 8, 6),
+            BackColor = SystemColors.Control
+        };
+
+        var backBtn = new Button { Text = "←", Width = 30, Dock = DockStyle.Left };
+        var upBtn = new Button { Text = "↑", Width = 30, Dock = DockStyle.Left };
+        var refreshBtn = new Button { Text = "Refresh", Width = 68, Dock = DockStyle.Right };
+
+        pathBox.Dock = DockStyle.Fill;
+        pathBox.Text = initialPath;
+        pathBox.ReadOnly = true;
+        pathBox.BackColor = Color.White;
+
+        topBar.Controls.Add(pathBox);
+        topBar.Controls.Add(refreshBtn);
+        topBar.Controls.Add(upBtn);
+        topBar.Controls.Add(backBtn);
+
+        var split = new SplitContainer
+        {
+            Dock = DockStyle.Fill,
+            SplitterDistance = 190,
+            FixedPanel = FixedPanel.Panel1
+        };
+
+        var navTree = new TreeView
+        {
+            Dock = DockStyle.Fill,
+            BorderStyle = BorderStyle.FixedSingle,
+            ImageList = VisualAssets.FileIcons,
+            ImageKey = "folder",
+            SelectedImageKey = "folder"
+        };
+
+        var quickAccess = new TreeNode("Quick access", 0, 0);
+        quickAccess.Nodes.Add(new TreeNode("Desktop", 0, 0));
+        quickAccess.Nodes.Add(new TreeNode("Documents", 0, 0));
+        quickAccess.Nodes.Add(new TreeNode("Downloads", 0, 0));
+        quickAccess.Nodes.Add(new TreeNode("Pictures", 0, 0));
+
+        var thisPc = new TreeNode("This PC", 0, 0);
+        thisPc.Nodes.Add(new TreeNode("Local Disk (C:)", 0, 0));
+        thisPc.Nodes.Add(new TreeNode("Shared Volume (D:)", 0, 0));
+
+        navTree.Nodes.Add(quickAccess);
+        navTree.Nodes.Add(thisPc);
+        navTree.ExpandAll();
+
+        fileList.Dock = DockStyle.Fill;
+        fileList.View = View.Details;
+        fileList.FullRowSelect = true;
+        fileList.BorderStyle = BorderStyle.FixedSingle;
+        fileList.SmallImageList = VisualAssets.FileIcons;
+
+        fileList.Columns.Add("Name", 290);
+        fileList.Columns.Add("Date modified", 150);
+        fileList.Columns.Add("Type", 130);
+        fileList.Columns.Add("Size", 95, HorizontalAlignment.Right);
+
+        PopulateDeterministicFiles(device);
+
+        split.Panel1.Controls.Add(navTree);
+        split.Panel2.Controls.Add(fileList);
+
+        var statusStrip = new StatusStrip { BackColor = SystemColors.Control };
+        statusStrip.Items.Add(new ToolStripStatusLabel(
+            $"{fileList.Items.Count} items  |  Connected: {device.IP}"));
+
+        Controls.Add(split);
+        Controls.Add(statusStrip);
+        Controls.Add(topBar);
+
+        errorTimer.Tick += (_, _) =>
+        {
+            errorTimer.Stop();
+
+            if (IsDisposed || !IsHandleCreated)
+                return;
+
+            string errorId = DeviceSeed.ShortLowerHash10();
+
+            MessageBox.Show(
+                this,
+                "Internal Error: Contact windows support\n" +
+                "Diagnosis and system error has been shared with Microsoft\n" +
+                $"Error ID: {errorId}",
+                "Windows Support",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+
+            Close();
+        };
+
+        Shown += (_, _) => errorTimer.Start();
+
+        FormClosed += (_, _) =>
+        {
+            errorTimer.Stop();
+            errorTimer.Dispose();
+        };
+    }
+
+    private void PopulateDeterministicFiles(Device device)
+    {
+        // Deterministic seed per entry: unique for every entry, identical forever for that entry.
+        var rng = DeviceSeed.CreateRandom(device, "file_manager_v1");
+        var baseDate = new DateTime(2026, 11, 20, 9, 0, 0);
+
+        int folderCount = rng.Next(2, 5);
+        var usedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < folderCount; i++)
+        {
+            string name = FolderNames[rng.Next(FolderNames.Length)];
+            while (!usedFolders.Add(name))
+                name = FolderNames[rng.Next(FolderNames.Length)] + "_" + rng.Next(10, 99);
+
+            DateTime dt = baseDate.AddDays(-rng.Next(1, 240)).AddMinutes(rng.Next(0, 1440));
+            fileList.Items.Add(new ListViewItem(
+                [name, dt.ToString("yyyy-MM-dd HH:mm"), "File folder", ""])
+            {
+                ImageKey = "folder"
+            });
+        }
+
+        int pdfCount = rng.Next(5, 9);
+        var usedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < pdfCount; i++)
+        {
+            string prefix = PdfPrefixes[rng.Next(PdfPrefixes.Length)];
+            int num = rng.Next(1000, 9999);
+            string name = rng.Next(2) == 0 ? $"{num}.pdf" : $"{prefix}_{num}.pdf";
+            while (!usedFiles.Add(name))
+                name = $"{prefix}_{rng.Next(1000, 9999)}.pdf";
+
+            DateTime dt = baseDate.AddDays(-rng.Next(1, 180)).AddMinutes(rng.Next(0, 1440));
+            int sizeKb = rng.Next(48, 4850);
+
+            fileList.Items.Add(new ListViewItem(
+                [name, dt.ToString("yyyy-MM-dd HH:mm"), "PDF Document", $"{sizeKb:N0} KB"])
+            {
+                ImageKey = "pdf"
+            });
+        }
+
+        int otherCount = rng.Next(4, 8);
+        string[] exts = ["txt", "docx", "xlsx"];
+
+        for (int i = 0; i < otherCount; i++)
+        {
+            string ext = exts[rng.Next(exts.Length)];
+            string prefix = DocPrefixes[rng.Next(DocPrefixes.Length)];
+            int num = rng.Next(100, 9999);
+            string name = ext == "txt" && rng.Next(2) == 0
+                ? $"{num}.txt"
+                : $"{prefix}_{num}.{ext}";
+
+            while (!usedFiles.Add(name))
+                name = $"{prefix}_{rng.Next(100, 9999)}.{ext}";
+
+            string typeLabel = ext switch
+            {
+                "txt" => "Text Document",
+                "docx" => "Microsoft Word Document",
+                _ => "Microsoft Excel Worksheet"
+            };
+
+            DateTime dt = baseDate.AddDays(-rng.Next(1, 180)).AddMinutes(rng.Next(0, 1440));
+            int sizeKb = rng.Next(2, 640);
+
+            fileList.Items.Add(new ListViewItem(
+                [name, dt.ToString("yyyy-MM-dd HH:mm"), typeLabel, $"{sizeKb:N0} KB"])
+            {
+                ImageKey = ext
+            });
+        }
+    }
+}
+
+internal sealed class TerminalWindow : Form
+{
+    private readonly RichTextBox output = new();
+    private readonly TextBox input = new();
+    private readonly string promptPrefix;
+    private readonly Device device;
+
+    public TerminalWindow(Device target, string mode)
+    {
+        device = target;
+        string user = DeviceSeed.ExtractUser(device);
+        promptPrefix = $@"C:\Users\{user}> ";
+
+        UI.Style(
+            this,
+            $"{mode} — {device.IP}",
+            820,
+            500);
+
+        BackColor = Color.FromArgb(12, 12, 12);
+        ForeColor = Color.FromArgb(204, 204, 204);
+
+        output.Dock = DockStyle.Fill;
+        output.ReadOnly = true;
+        output.BackColor = Color.FromArgb(12, 12, 12);
+        output.ForeColor = Color.FromArgb(204, 204, 204);
+        output.Font = new Font("Consolas", 10F);
+        output.BorderStyle = BorderStyle.None;
+        output.DetectUrls = false;
+
+        var inputBar = new Panel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 30,
+            BackColor = Color.FromArgb(20, 20, 20),
+            Padding = new Padding(6, 4, 6, 4)
+        };
+
+        var promptLabel = new Label
+        {
+            Text = promptPrefix,
+            AutoSize = true,
+            Dock = DockStyle.Left,
+            ForeColor = Color.FromArgb(74, 222, 128),
+            Font = new Font("Consolas", 10F),
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+
+        input.Dock = DockStyle.Fill;
+        input.BackColor = Color.FromArgb(20, 20, 20);
+        input.ForeColor = Color.White;
+        input.BorderStyle = BorderStyle.None;
+        input.Font = new Font("Consolas", 10F);
+
+        input.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter)
+                return;
+
+            e.SuppressKeyPress = true;
+            HandleCommand(input.Text.Trim());
+            input.Clear();
+        };
+
+        inputBar.Controls.Add(input);
+        inputBar.Controls.Add(promptLabel);
+
+        Controls.Add(output);
+        Controls.Add(inputBar);
+
+        WriteInitialBanner(mode, user);
+
+        Shown += (_, _) => input.Focus();
+    }
+
+    private void WriteInitialBanner(string mode, string user)
+    {
+        var rng = DeviceSeed.CreateRandom(device, "term_" + mode);
+        var sb = new StringBuilder();
+
+        sb.AppendLine("Microsoft Windows [Version 10.0.19045.5131]");
+        sb.AppendLine("(c) Microsoft Corporation. All rights reserved.");
+        sb.AppendLine();
+
+        switch (mode)
+        {
+            case "Remote Shell":
+                sb.AppendLine($"[*] Attached console session to {device.IP} ({device.UserPC})");
+                sb.AppendLine($"[*] OS: {device.OS}");
+                sb.AppendLine();
+                sb.AppendLine($"{promptPrefix}whoami");
+                sb.AppendLine(string.IsNullOrWhiteSpace(device.UserPC) ? user : device.UserPC);
+                sb.AppendLine();
+                sb.AppendLine($"{promptPrefix}echo %COMPUTERNAME%");
+                sb.AppendLine($"DESKTOP-{rng.Next(100000, 999999)}");
+                break;
+
+            case "Reverse Proxy":
+                int port = rng.Next(1080, 9080);
+                sb.AppendLine($"[*] Initializing SOCKS5 reverse proxy channel -> {device.IP}");
+                sb.AppendLine($"[*] Local bind: 127.0.0.1:{port}");
+                sb.AppendLine($"[*] Tunnel cipher: TLS 1.3 / AES-256-GCM");
+                sb.AppendLine($"[+] Handshake established ({rng.Next(18, 64)} ms)");
+                sb.AppendLine("[*] Waiting for forwarded streams...");
+                break;
+
+            case "Shutdown":
+                sb.AppendLine($"{promptPrefix}shutdown /s /t 0");
+                sb.AppendLine($"[*] Power-off request queued for {device.IP} ({device.UserPC})");
+                sb.AppendLine("[*] Awaiting endpoint acknowledgement...");
+                break;
+
+            case "Restart":
+                sb.AppendLine($"{promptPrefix}shutdown /r /t 0");
+                sb.AppendLine($"[*] Reboot request queued for {device.IP} ({device.UserPC})");
+                sb.AppendLine("[*] Awaiting endpoint acknowledgement...");
+                break;
+
+            case "Standby":
+                sb.AppendLine($"{promptPrefix}rundll32.exe powrprof.dll,SetSuspendState 0,1,0");
+                sb.AppendLine($"[*] Standby transition queued for {device.IP} ({device.UserPC})");
+                sb.AppendLine("[*] Awaiting endpoint acknowledgement...");
+                break;
+
+            case "Connection preview":
+                sb.AppendLine($"{promptPrefix}ping {device.IP}");
+                sb.AppendLine();
+                sb.AppendLine($"Pinging {device.IP} with 32 bytes of data:");
+                for (int i = 0; i < 4; i++)
+                {
+                    sb.AppendLine($"Reply from {device.IP}: bytes=32 time={rng.Next(14, 72)}ms TTL={rng.Next(52, 128)}");
+                }
+                sb.AppendLine();
+                sb.AppendLine($"Ping statistics for {device.IP}:");
+                sb.AppendLine("    Packets: Sent = 4, Received = 4, Lost = 0 (0% loss)");
+                break;
+
+            default:
+                sb.AppendLine($"[*] Terminal session active for {device.IP} ({mode})");
+                break;
+        }
+
+        sb.AppendLine();
+        output.Text = sb.ToString();
+        output.SelectionStart = output.TextLength;
+        output.ScrollToCaret();
+    }
+
+    private void HandleCommand(string cmd)
+    {
+        if (string.IsNullOrEmpty(cmd))
+            return;
+
+        if (cmd.Equals("cls", StringComparison.OrdinalIgnoreCase) ||
+            cmd.Equals("clear", StringComparison.OrdinalIgnoreCase))
+        {
+            output.Clear();
+            return;
+        }
+
+        if (cmd.Equals("exit", StringComparison.OrdinalIgnoreCase))
+        {
+            Close();
+            return;
+        }
+
+        output.AppendText($"{promptPrefix}{cmd}{Environment.NewLine}");
+
+        if (cmd.Equals("whoami", StringComparison.OrdinalIgnoreCase))
+        {
+            output.AppendText($"{device.UserPC}{Environment.NewLine}{Environment.NewLine}");
+        }
+        else if (cmd.Equals("ipconfig", StringComparison.OrdinalIgnoreCase))
+        {
+            output.AppendText(
+                $"Ethernet adapter Ethernet0:{Environment.NewLine}" +
+                $"   IPv4 Address. . . . . . . . . . . : {device.IP}{Environment.NewLine}" +
+                $"   Subnet Mask . . . . . . . . . . . : 255.255.255.0{Environment.NewLine}{Environment.NewLine}");
+        }
+        else if (cmd.Equals("help", StringComparison.OrdinalIgnoreCase))
+        {
+            output.AppendText($"Available commands: whoami, ipconfig, cls, exit{Environment.NewLine}{Environment.NewLine}");
+        }
+        else
+        {
+            output.AppendText($"'{cmd}' is awaiting remote host response...{Environment.NewLine}{Environment.NewLine}");
+        }
+
+        output.SelectionStart = output.TextLength;
+        output.ScrollToCaret();
+    }
+}
+
+internal sealed class TcpConnectionsWindow : Form
+{
+    public TcpConnectionsWindow(Device device)
+    {
+        UI.Style(
+            this,
+            $"TCP Connections — {device.IP} ({device.UserPC})",
+            880,
+            500);
+
+        var toolbar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 38,
+            Padding = new Padding(6),
+            BackColor = SystemColors.Control
+        };
+
+        var refresh = new Button { Text = "Refresh", AutoSize = true };
+        var close = new Button { Text = "Close", AutoSize = true };
+        toolbar.Controls.AddRange([refresh, close]);
+
+        var list = new ListView
+        {
+            Dock = DockStyle.Fill,
+            View = View.Details,
+            FullRowSelect = true,
+            GridLines = true,
+            BorderStyle = BorderStyle.FixedSingle
+        };
+
+        list.Columns.Add("Process", 145);
+        list.Columns.Add("Local Address", 130);
+        list.Columns.Add("Local Port", 85);
+        list.Columns.Add("Remote Address", 135);
+        list.Columns.Add("Remote Port", 90);
+        list.Columns.Add("State", 120);
+
+        void Populate()
+        {
+            list.BeginUpdate();
+            list.Items.Clear();
+
+            var rng = DeviceSeed.CreateRandom(device, "tcp_v1");
+            string[] procs = ["svchost.exe", "chrome.exe", "msedge.exe", "System", "OneDrive.exe", "Teams.exe", "SearchHost.exe"];
+            string[] states = ["ESTABLISHED", "ESTABLISHED", "ESTABLISHED", "LISTENING", "TIME_WAIT", "CLOSE_WAIT"];
+            int[] remotePorts = [443, 80, 443, 8443, 5228, 3389, 53];
+
+            int rows = rng.Next(10, 18);
+            for (int i = 0; i < rows; i++)
+            {
+                string state = states[rng.Next(states.Length)];
+                string remoteIp = state == "LISTENING"
+                    ? "0.0.0.0"
+                    : $"{rng.Next(13, 210)}.{rng.Next(1, 254)}.{rng.Next(1, 254)}.{rng.Next(1, 254)}";
+                string remotePort = state == "LISTENING"
+                    ? "0"
+                    : remotePorts[rng.Next(remotePorts.Length)].ToString();
+
+                list.Items.Add(new ListViewItem(
+                [
+                    procs[rng.Next(procs.Length)],
+                    device.IP,
+                    rng.Next(49152, 65000).ToString(),
+                    remoteIp,
+                    remotePort,
+                    state
+                ]));
+            }
+
+            list.EndUpdate();
+        }
+
+        Populate();
+
+        refresh.Click += (_, _) => Populate();
+        close.Click += (_, _) => Close();
+
+        var statusBar = new StatusStrip { BackColor = SystemColors.Control };
+        statusBar.Items.Add(new ToolStripStatusLabel($"Active TCP endpoints: {list.Items.Count}  |  Host: {device.IP}"));
+
+        Controls.Add(list);
+        Controls.Add(statusBar);
+        Controls.Add(toolbar);
+    }
+}
+
+internal sealed class TaskManagerWindow : Form
+{
+    private readonly System.Windows.Forms.Timer tickTimer = new() { Interval = 2000 };
+    private readonly ListView list = new();
+    private readonly ToolStripStatusLabel summary = new();
+    private readonly Random liveRng = new();
+
+    public TaskManagerWindow(Device device)
+    {
+        UI.Style(
+            this,
+            $"Task Manager — {device.IP} ({device.UserPC})",
+            840,
+            520);
+
+        list.Dock = DockStyle.Fill;
+        list.View = View.Details;
+        list.FullRowSelect = true;
+        list.GridLines = true;
+        list.BorderStyle = BorderStyle.FixedSingle;
+
+        list.Columns.Add("Name", 210);
+        list.Columns.Add("PID", 75);
+        list.Columns.Add("Status", 95);
+        list.Columns.Add("CPU", 80);
+        list.Columns.Add("Memory", 105);
+        list.Columns.Add("User", 160);
+
+        string user = DeviceSeed.ExtractUser(device);
+        var rng = DeviceSeed.CreateRandom(device, "tasks_v1");
+
+        (string Name, string Owner, int MemBase)[] baseProcs =
+        [
+            ("explorer.exe", user, 94),
+            ("chrome.exe", user, 412),
+            ("msedge.exe", user, 245),
+            ("dwm.exe", "DWM-1", 68),
+            ("svchost.exe", "SYSTEM", 38),
+            ("RuntimeBroker.exe", user, 29),
+            ("SearchHost.exe", user, 54),
+            ("csrss.exe", "SYSTEM", 12),
+            ("lsass.exe", "SYSTEM", 19),
+            ("ShellExperienceHost.exe", user, 44),
+            ("SecurityHealthService.exe", "SYSTEM", 26),
+            ("spoolsv.exe", "SYSTEM", 17)
+        ];
+
+        foreach (var p in baseProcs)
+        {
+            int pid = rng.Next(420, 18400);
+            double cpu = Math.Round(rng.NextDouble() * 4.5, 1);
+            int mem = p.MemBase + rng.Next(-8, 42);
+
+            list.Items.Add(new ListViewItem(
+                [p.Name, pid.ToString(), "Running", $"{cpu:0.0}%", $"{mem} MB", p.Owner]));
+        }
+
+        var statusBar = new StatusStrip { BackColor = SystemColors.Control };
+        statusBar.Items.Add(summary);
+
+        void RefreshMetrics()
+        {
+            double totalCpu = 0;
+            int totalMem = 0;
+
+            foreach (ListViewItem item in list.Items)
+            {
+                double cpu = Math.Round(liveRng.NextDouble() * 3.8, 1);
+                totalCpu += cpu;
+                item.SubItems[3].Text = $"{cpu:0.0}%";
+
+                if (int.TryParse(item.SubItems[4].Text.Replace(" MB", ""), out int m))
+                    totalMem += m;
+            }
+
+            summary.Text = $"Processes: {list.Items.Count}  |  CPU: {Math.Min(99, (int)totalCpu)}%  |  Memory: {totalMem:N0} MB";
+        }
+
+        RefreshMetrics();
+        tickTimer.Tick += (_, _) => RefreshMetrics();
+        tickTimer.Start();
+
+        FormClosed += (_, _) =>
+        {
+            tickTimer.Stop();
+            tickTimer.Dispose();
+        };
+
+        Controls.Add(list);
+        Controls.Add(statusBar);
+    }
+}
+
+internal sealed class StartupManagerWindow : Form
+{
+    public StartupManagerWindow(Device device)
+    {
+        UI.Style(
+            this,
+            $"Startup Manager — {device.IP} ({device.UserPC})",
+            860,
+            460);
+
+        var list = new ListView
+        {
+            Dock = DockStyle.Fill,
+            View = View.Details,
+            FullRowSelect = true,
+            GridLines = true,
+            BorderStyle = BorderStyle.FixedSingle
+        };
+
+        list.Columns.Add("Name", 175);
+        list.Columns.Add("Publisher", 155);
+        list.Columns.Add("Status", 90);
+        list.Columns.Add("Startup Impact", 105);
+        list.Columns.Add("Location", 280);
+
+        var rng = DeviceSeed.CreateRandom(device, "startup_v1");
+
+        (string Name, string Pub, string Impact, string Loc)[] items =
+        [
+            ("Microsoft OneDrive", "Microsoft Corporation", "High", @"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"),
+            ("Windows Security", "Microsoft Corporation", "Low", @"HKLM\Software\Microsoft\Windows\CurrentVersion\Run"),
+            ("Microsoft Edge Auto-Launch", "Microsoft Corporation", "Medium", @"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"),
+            ("Realtek HD Audio", "Realtek Semiconductor", "Low", @"HKLM\Software\Microsoft\Windows\CurrentVersion\Run"),
+            ("Microsoft Teams", "Microsoft Corporation", "High", @"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"),
+            ("Adobe Updater", "Adobe Inc.", "Medium", @"HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")
+        ];
+
+        foreach (var entry in items)
+        {
+            string state = rng.Next(4) == 0 ? "Disabled" : "Enabled";
+            list.Items.Add(new ListViewItem([entry.Name, entry.Pub, state, entry.Impact, entry.Loc]));
+        }
+
+        var bar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 40,
+            Padding = new Padding(6),
+            BackColor = SystemColors.Control
+        };
+
+        var toggle = new Button { Text = "Enable / Disable", AutoSize = true };
+        var close = new Button { Text = "Close", AutoSize = true };
+
+        toggle.Click += (_, _) =>
+        {
+            if (list.SelectedItems.Count != 1)
+                return;
+
+            var row = list.SelectedItems[0];
+            row.SubItems[2].Text = row.SubItems[2].Text == "Enabled" ? "Disabled" : "Enabled";
+        };
+
+        close.Click += (_, _) => Close();
+        bar.Controls.AddRange([toggle, close]);
+
+        Controls.Add(list);
+        Controls.Add(bar);
+    }
+}
+
+internal sealed class RegistryEditorWindow : Form
+{
+    public RegistryEditorWindow(Device device)
+    {
+        UI.Style(
+            this,
+            $"Registry Editor — {device.IP} ({device.UserPC})",
+            900,
+            540);
+
+        var pathBar = new TextBox
+        {
+            Dock = DockStyle.Top,
+            ReadOnly = true,
+            BackColor = Color.White,
+            Text = @"Computer\HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run"
+        };
+
+        var split = new SplitContainer
+        {
+            Dock = DockStyle.Fill,
+            SplitterDistance = 260
+        };
+
+        var tree = new TreeView
+        {
+            Dock = DockStyle.Fill,
+            BorderStyle = BorderStyle.FixedSingle,
+            ImageList = VisualAssets.FileIcons,
+            ImageKey = "folder",
+            SelectedImageKey = "folder"
+        };
+
+        var values = new ListView
+        {
+            Dock = DockStyle.Fill,
+            View = View.Details,
+            FullRowSelect = true,
+            GridLines = true,
+            BorderStyle = BorderStyle.FixedSingle
+        };
+
+        values.Columns.Add("Name", 190);
+        values.Columns.Add("Type", 110);
+        values.Columns.Add("Data", 300);
+
+        var root = new TreeNode("Computer");
+        root.Nodes.Add("HKEY_CLASSES_ROOT");
+
+        var hkcu = new TreeNode("HKEY_CURRENT_USER");
+        var hkcuSw = new TreeNode("Software");
+        var hkcuMs = new TreeNode("Microsoft");
+        var hkcuWin = new TreeNode("Windows");
+        var hkcuCv = new TreeNode("CurrentVersion");
+        var hkcuRun = new TreeNode("Run");
+        hkcuCv.Nodes.Add(hkcuRun);
+        hkcuCv.Nodes.Add("Explorer");
+        hkcuWin.Nodes.Add(hkcuCv);
+        hkcuMs.Nodes.Add(hkcuWin);
+        hkcuSw.Nodes.Add(hkcuMs);
+        hkcu.Nodes.Add(hkcuSw);
+
+        var hklm = new TreeNode("HKEY_LOCAL_MACHINE");
+        hklm.Nodes.Add("HARDWARE");
+        hklm.Nodes.Add("SOFTWARE");
+        hklm.Nodes.Add("SYSTEM");
+
+        root.Nodes.Add(hkcu);
+        root.Nodes.Add(hklm);
+        root.Nodes.Add("HKEY_USERS");
+        root.Nodes.Add("HKEY_CURRENT_CONFIG");
+
+        tree.Nodes.Add(root);
+        root.Expand();
+        hkcu.Expand();
+        hkcuSw.Expand();
+        hkcuMs.Expand();
+        hkcuWin.Expand();
+        hkcuCv.Expand();
+
+        string user = DeviceSeed.ExtractUser(device);
+
+        void ShowValues(string path)
+        {
+            pathBar.Text = path;
+            values.Items.Clear();
+            values.Items.Add(new ListViewItem(["(Default)", "REG_SZ", "(value not set)"]));
+
+            if (path.EndsWith(@"\Run", StringComparison.OrdinalIgnoreCase))
+            {
+                values.Items.Add(new ListViewItem(["OneDrive", "REG_SZ", $@"""C:\Users\{user}\AppData\Local\Microsoft\OneDrive\OneDrive.exe"" /background"]));
+                values.Items.Add(new ListViewItem(["SecurityHealth", "REG_EXPAND_SZ", @"%windir%\system32\SecurityHealthSystray.exe"]));
+            }
+            else if (path.EndsWith(@"\Explorer", StringComparison.OrdinalIgnoreCase))
+            {
+                values.Items.Add(new ListViewItem(["Logon User Name", "REG_SZ", user]));
+                values.Items.Add(new ListViewItem(["ShellState", "REG_BINARY", "24 00 00 00 3C 28 00 00"]));
+            }
+            else
+            {
+                values.Items.Add(new ListViewItem(["HostAddress", "REG_SZ", device.IP]));
+                values.Items.Add(new ListViewItem(["ClientOS", "REG_SZ", device.OS]));
+            }
+        }
+
+        tree.AfterSelect += (_, e) =>
+        {
+            if (e.Node is not null)
+                ShowValues(e.Node.FullPath);
+        };
+
+        tree.SelectedNode = hkcuRun;
+        ShowValues(hkcuRun.FullPath);
+
+        split.Panel1.Controls.Add(tree);
+        split.Panel2.Controls.Add(values);
+
+        Controls.Add(split);
+        Controls.Add(pathBar);
+    }
+}
+
+internal sealed class ActivityMonitorWindow : Form
+{
+    private readonly System.Windows.Forms.Timer timer = new() { Interval = 1000 };
+    private readonly Queue<int> cpuHistory = new();
+    private readonly Queue<int> netHistory = new();
+    private readonly Panel chartPanel = new();
+    private readonly ListBox feed = new();
+    private readonly Label statsLabel = new();
+    private readonly Random rng = new();
+
+    public ActivityMonitorWindow(Device device)
+    {
+        UI.Style(
+            this,
+            $"Activity Monitor — {device.IP} ({device.UserPC})",
+            820,
+            520);
+
+        for (int i = 0; i < 40; i++)
+        {
+            cpuHistory.Enqueue(rng.Next(8, 35));
+            netHistory.Enqueue(rng.Next(5, 40));
+        }
+
+        statsLabel.Dock = DockStyle.Top;
+        statsLabel.Height = 32;
+        statsLabel.Padding = new Padding(10, 6, 10, 0);
+        statsLabel.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
+        statsLabel.BackColor = SystemColors.Control;
+
+        chartPanel.Dock = DockStyle.Top;
+        chartPanel.Height = 210;
+        chartPanel.BackColor = Color.White;
+        typeof(Panel).GetProperty("DoubleBuffered", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?.SetValue(chartPanel, true);
+
+        chartPanel.Paint += (_, e) => DrawCharts(e.Graphics, chartPanel.ClientRectangle);
+
+        feed.Dock = DockStyle.Fill;
+        feed.Font = new Font("Consolas", 9.5F);
+        feed.BorderStyle = BorderStyle.FixedSingle;
+
+        string[] activities =
+        [
+            "Window focus: File Explorer",
+            "Window focus: Microsoft Edge",
+            "Heartbeat acknowledged",
+            "Clipboard state: idle",
+            "Desktop session active",
+            "Network socket healthy"
+        ];
+
+        void Step()
+        {
+            int cpu = rng.Next(6, 48);
+            int net = rng.Next(4, 65);
+
+            cpuHistory.Dequeue();
+            cpuHistory.Enqueue(cpu);
+
+            netHistory.Dequeue();
+            netHistory.Enqueue(net);
+
+            statsLabel.Text = $"Host: {device.IP}  |  CPU: {cpu}%  |  Network: {net} KB/s  |  Status: {device.UserStatus}";
+            feed.Items.Insert(0, $"{DateTime.Now:HH:mm:ss}  {activities[rng.Next(activities.Length)]}");
+            if (feed.Items.Count > 50)
+                feed.Items.RemoveAt(feed.Items.Count - 1);
+
+            chartPanel.Invalidate();
+        }
+
+        Step();
+        timer.Tick += (_, _) => Step();
+        timer.Start();
+
+        FormClosed += (_, _) =>
+        {
+            timer.Stop();
+            timer.Dispose();
+        };
+
+        Controls.Add(feed);
+        Controls.Add(chartPanel);
+        Controls.Add(statsLabel);
+    }
+
+    private void DrawCharts(Graphics g, Rectangle bounds)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.White);
+
+        int halfW = (bounds.Width - 30) / 2;
+        var leftRect = new Rectangle(10, 12, halfW, bounds.Height - 24);
+        var rightRect = new Rectangle(leftRect.Right + 10, 12, halfW, bounds.Height - 24);
+
+        DrawSingleChart(g, leftRect, "CPU Usage (%)", cpuHistory.ToArray(), Color.FromArgb(0, 120, 215));
+        DrawSingleChart(g, rightRect, "Network I/O (KB/s)", netHistory.ToArray(), Color.FromArgb(22, 163, 74));
+    }
+
+    private static void DrawSingleChart(Graphics g, Rectangle rect, string title, int[] values, Color color)
+    {
+        using var border = new Pen(Color.FromArgb(200, 200, 200));
+        using var gridPen = new Pen(Color.FromArgb(238, 238, 238));
+        using var linePen = new Pen(color, 2f);
+        using var fillBrush = new SolidBrush(Color.FromArgb(35, color));
+        using var titleFont = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+
+        g.DrawRectangle(border, rect);
+        g.DrawString(title, titleFont, Brushes.Black, rect.X + 6, rect.Y + 4);
+
+        var plot = new Rectangle(rect.X + 6, rect.Y + 24, rect.Width - 12, rect.Height - 30);
+        for (int i = 1; i <= 3; i++)
+        {
+            int y = plot.Y + (plot.Height * i / 4);
+            g.DrawLine(gridPen, plot.Left, y, plot.Right, y);
+        }
+
+        if (values.Length < 2)
+            return;
+
+        var pts = new PointF[values.Length];
+        for (int i = 0; i < values.Length; i++)
+        {
+            float x = plot.Left + (plot.Width * i / (float)(values.Length - 1));
+            float y = plot.Bottom - (plot.Height * Math.Clamp(values[i], 0, 100) / 100f);
+            pts[i] = new PointF(x, y);
+        }
+
+        var poly = new PointF[pts.Length + 2];
+        poly[0] = new PointF(plot.Left, plot.Bottom);
+        Array.Copy(pts, 0, poly, 1, pts.Length);
+        poly[^1] = new PointF(plot.Right, plot.Bottom);
+
+        g.FillPolygon(fillBrush, poly);
+        g.DrawLines(linePen, pts);
+    }
+}
+
+internal sealed class SupportPreviewWindow : Form
+{
+    public SupportPreviewWindow(Device device)
+    {
+        UI.Style(
+            this,
+            $"Support Preview — {device.IP}",
+            520,
+            340);
+
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+
+        var box = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            ReadOnly = true,
+            BackColor = Color.White,
+            Font = new Font("Segoe UI", 9.5F),
+            BorderStyle = BorderStyle.None,
+            Text =
+                $"Remote Support Session Overview{Environment.NewLine}" +
+                $"----------------------------------------{Environment.NewLine}" +
+                $"IP Address:        {device.IP}{Environment.NewLine}" +
+                $"User@PC:           {device.UserPC}{Environment.NewLine}" +
+                $"Operating System:  {device.OS}{Environment.NewLine}" +
+                $"Country:           {device.Country}{Environment.NewLine}" +
+                $"Account Type:      {device.AccountType}{Environment.NewLine}" +
+                $"Client Status:     {device.Status} ({device.UserStatus}){Environment.NewLine}{Environment.NewLine}" +
+                $"Support Channel:   Ready"
+        };
+
+        var panel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16), BackColor = Color.White };
+        panel.Controls.Add(box);
+
+        var close = new Button
+        {
+            Text = "Close",
+            Dock = DockStyle.Bottom,
+            Height = 32,
+            DialogResult = DialogResult.OK
+        };
+
+        Controls.Add(panel);
+        Controls.Add(close);
+        AcceptButton = close;
+        CancelButton = close;
     }
 }
 
