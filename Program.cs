@@ -24,10 +24,321 @@ internal static class Program
     public const string AppName = "Channels • Quasar - 17.4v";
 
     [STAThread]
-    private static void Main()
+    private static int Main(string[] args)
     {
+        if (args.Length > 0)
+            return CliRunner.Run(args);
+
+        CliRunner.EnsureShellCommands();
         ApplicationConfiguration.Initialize();
         Application.Run(new MainWindow());
+        return 0;
+    }
+}
+
+internal static class CliRunner
+{
+    private const int AttachParentProcess = -1;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AttachConsole(int dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool FreeConsole();
+
+    public static int Run(string[] args)
+    {
+        bool attached = !Console.IsOutputRedirected && AttachConsole(AttachParentProcess);
+
+        try
+        {
+            if (attached)
+                Console.WriteLine();
+
+            string cmd = args[0].Trim().TrimStart('-', '/').ToLowerInvariant();
+            string arg1 = args.Length > 1 ? args[1].Trim() : "";
+            string rest = args.Length > 1 ? string.Join(" ", args.Skip(1)).Trim() : "";
+            string arg2 = args.Length > 2 ? string.Join(" ", args.Skip(2)).Trim() : "";
+
+            switch (cmd)
+            {
+                case "cld":
+                    return PrintTable();
+
+                case "cev":
+                    return PrintFullEntries(rest);
+
+                case "cef":
+                    return PrintField(arg1, arg2);
+
+                case "cej":
+                    return PrintJson(rest);
+
+                case "cec":
+                    Console.WriteLine(Store.Load().Count);
+                    return 0;
+
+                case "gli":
+                    return PrintGli();
+
+                case "ceh":
+                case "help":
+                case "?":
+                    PrintHelp();
+                    return 0;
+
+                default:
+                    Console.Error.WriteLine($"Unknown command: {args[0]}");
+                    PrintHelp();
+                    return 1;
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("Error: " + ex.Message);
+            return 1;
+        }
+        finally
+        {
+            Console.Out.Flush();
+            Console.Error.Flush();
+            if (attached)
+                FreeConsole();
+        }
+    }
+
+    private static List<Device> Filter(List<Device> devices, string query)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+            return devices;
+
+        if (int.TryParse(query, out int idx) && idx >= 1 && idx <= devices.Count)
+            return [devices[idx - 1]];
+
+        return devices.Where(d =>
+            d.IP.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            d.Tag.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            d.UserPC.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            d.Version.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            d.Status.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            d.UserStatus.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            d.Country.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            d.OS.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            d.AccountType.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+
+    private static int PrintTable()
+    {
+        var devices = Store.Load();
+        if (devices.Count == 0)
+        {
+            Console.WriteLine("No entries found.");
+            return 0;
+        }
+
+        Console.WriteLine(
+            $"{"#",-3} {"IP Address",-16} {"Tag",-12} {"User@PC",-20} {"Ver",-8} {"Status",-11} {"Country",-15} {"OS",-20} {"Account"}");
+        Console.WriteLine(new string('-', 120));
+
+        for (int i = 0; i < devices.Count; i++)
+        {
+            var d = devices[i];
+            Console.WriteLine(
+                $"{i + 1,-3} {Clip(d.IP, 16),-16} {Clip(d.Tag, 12),-12} {Clip(d.UserPC, 20),-20} {Clip(d.Version, 8),-8} {Clip(d.Status, 11),-11} {Clip(d.Country, 15),-15} {Clip(d.OS, 20),-20} {d.AccountType}");
+        }
+
+        Console.WriteLine();
+        Console.WriteLine($"Total entries: {devices.Count}");
+        return 0;
+    }
+
+    private static int PrintFullEntries(string query)
+    {
+        var devices = Store.Load();
+        var matches = Filter(devices, query);
+
+        if (matches.Count == 0)
+        {
+            Console.WriteLine(string.IsNullOrWhiteSpace(query)
+                ? "No entries found."
+                : $"No entry matched \"{query}\".");
+            return 0;
+        }
+
+        for (int i = 0; i < matches.Count; i++)
+        {
+            var d = matches[i];
+            int originalIndex = devices.IndexOf(d) + 1;
+
+            if (i > 0)
+                Console.WriteLine(new string('-', 46));
+
+            Console.WriteLine($"[Entry #{originalIndex}]");
+            foreach (var (h, v) in UI.Headers.Zip(d.Values()))
+                Console.WriteLine($"  {h + ":",-18} {v}");
+        }
+
+        return 0;
+    }
+
+    private static int PrintField(string field, string query)
+    {
+        if (string.IsNullOrWhiteSpace(field))
+        {
+            Console.Error.WriteLine("Specify a field: ip, tag, user, version, status, userstatus, country, os, account");
+            return 1;
+        }
+
+        var devices = Filter(Store.Load(), query);
+        if (devices.Count == 0)
+        {
+            Console.WriteLine("No entries found.");
+            return 0;
+        }
+
+        string key = field.ToLowerInvariant();
+        foreach (var d in devices)
+        {
+            string? val = key switch
+            {
+                "ip" => d.IP,
+                "tag" => d.Tag,
+                "user" or "userpc" => d.UserPC,
+                "ver" or "version" => d.Version,
+                "status" => d.Status,
+                "userstatus" => d.UserStatus,
+                "country" => d.Country,
+                "os" => d.OS,
+                "account" or "accounttype" => d.AccountType,
+                _ => null
+            };
+
+            if (val is null)
+            {
+                Console.Error.WriteLine($"Unknown field: {field}");
+                return 1;
+            }
+
+            Console.WriteLine($"{d.IP,-16} -> {val}");
+        }
+
+        return 0;
+    }
+
+    private static int PrintJson(string query)
+    {
+        var matches = Filter(Store.Load(), query);
+        Console.WriteLine(JsonSerializer.Serialize(
+            matches,
+            new JsonSerializerOptions { WriteIndented = true }));
+        return 0;
+    }
+
+    private static int PrintGli()
+    {
+        string content = Store.LoadGli();
+        Console.WriteLine(string.IsNullOrEmpty(content) ? "(empty)" : content);
+        return 0;
+    }
+
+    public static void EnsureShellCommands()
+    {
+        try
+        {
+            string? exePath = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+                return;
+
+            string binDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ChannelsQuasar",
+                "bin");
+
+            Directory.CreateDirectory(binDir);
+
+            string[] directCommands = ["cld", "cev", "cef", "cej", "cec", "ceh", "gli"];
+            foreach (string cmd in directCommands)
+            {
+                string shim =
+                    "@echo off
+" +
+                    "setlocal
+" +
+                    "set "OUT=%TEMP%\cq_%RANDOM%_%RANDOM%.tmp"
+" +
+                    $"start "" /b /wait "{exePath}" {cmd} %* > "%OUT%" 2>&1
+" +
+                    "type "%OUT%"
+" +
+                    "del /q "%OUT%" >nul 2>&1
+";
+
+                File.WriteAllText(
+                    Path.Combine(binDir, cmd + ".cmd"),
+                    shim,
+                    Encoding.ASCII);
+            }
+
+            string cqShim =
+                "@echo off
+" +
+                "setlocal
+" +
+                $"if "%~1"=="" (start "" "{exePath}" & exit /b 0)
+" +
+                "set "OUT=%TEMP%\cq_%RANDOM%_%RANDOM%.tmp"
+" +
+                $"start "" /b /wait "{exePath}" %* > "%OUT%" 2>&1
+" +
+                "type "%OUT%"
+" +
+                "del /q "%OUT%" >nul 2>&1
+";
+
+            File.WriteAllText(
+                Path.Combine(binDir, "cq.cmd"),
+                cqShim,
+                Encoding.ASCII);
+
+            string currentPath = Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User) ?? "";
+            var parts = currentPath
+                .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+            bool exists = parts.Any(p =>
+                string.Equals(p.TrimEnd('\'), binDir.TrimEnd('\'), StringComparison.OrdinalIgnoreCase));
+
+            if (!exists)
+            {
+                string updated = string.IsNullOrWhiteSpace(currentPath)
+                    ? binDir
+                    : currentPath.TrimEnd(';') + ";" + binDir;
+
+                Environment.SetEnvironmentVariable("Path", updated, EnvironmentVariableTarget.User);
+            }
+        }
+        catch
+        {
+            // Non-fatal if environment cannot be updated
+        }
+    }
+
+    private static void PrintHelp()
+    {
+        Console.WriteLine(Program.AppName + " — Short CLI Commands");
+        Console.WriteLine("  cld                      List all entries in a compact table");
+        Console.WriteLine("  cev [num|ip|tag|text]    View EVERY field of all or matching entries");
+        Console.WriteLine("  cef <field> [filter]     View one field (ip, tag, user, version, status, userstatus, country, os, account)");
+        Console.WriteLine("  cej [num|ip|tag|text]    Export all or matching entries as JSON");
+        Console.WriteLine("  cec                      Show total entry count");
+        Console.WriteLine("  ceh                      Show this command list");
+        Console.WriteLine("  gli                      Show saved GLI text from Manage");
+        Console.WriteLine("  cq [command]             Short alias (no args opens the app)");
+    }
+
+    private static string Clip(string? text, int max)
+    {
+        string value = text ?? "";
+        return value.Length <= max ? value : value[..(max - 1)] + "…";
     }
 }
 
@@ -126,6 +437,23 @@ internal static class Store
                 }));
 
         File.Move(temp, FilePath, true);
+    }
+
+    public static string GliFilePath =>
+        Path.Combine(DirectoryPath, "gli.txt");
+
+    public static string LoadGli() =>
+        File.Exists(GliFilePath)
+            ? File.ReadAllText(GliFilePath, Encoding.UTF8)
+            : "";
+
+    public static void SaveGli(string text)
+    {
+        Directory.CreateDirectory(DirectoryPath);
+
+        var temp = GliFilePath + ".tmp";
+        File.WriteAllText(temp, text ?? "", Encoding.UTF8);
+        File.Move(temp, GliFilePath, true);
     }
 }
 
@@ -1868,9 +2196,35 @@ internal sealed class TerminalWindow : Form
                 $"   IPv4 Address. . . . . . . . . . . : {device.IP}{Environment.NewLine}" +
                 $"   Subnet Mask . . . . . . . . . . . : 255.255.255.0{Environment.NewLine}{Environment.NewLine}");
         }
-        else if (cmd.Equals("help", StringComparison.OrdinalIgnoreCase))
+        else if (cmd.Equals("cev", StringComparison.OrdinalIgnoreCase))
         {
-            output.AppendText($"Available commands: whoami, ipconfig, cls, exit{Environment.NewLine}{Environment.NewLine}");
+            foreach (var (h, v) in UI.Headers.Zip(device.Values()))
+                output.AppendText($"  {h + ":",-18} {v}{Environment.NewLine}");
+            output.AppendText(Environment.NewLine);
+        }
+        else if (cmd.Equals("cld", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var all = Store.Load();
+                foreach (var d in all)
+                    output.AppendText($"{d.IP,-16} {d.Tag,-12} {d.UserPC,-22} {d.Status,-10} {d.Country}{Environment.NewLine}");
+                output.AppendText($"Total: {all.Count}{Environment.NewLine}{Environment.NewLine}");
+            }
+            catch (Exception ex)
+            {
+                output.AppendText($"Error: {ex.Message}{Environment.NewLine}{Environment.NewLine}");
+            }
+        }
+        else if (cmd.Equals("gli", StringComparison.OrdinalIgnoreCase))
+        {
+            string content = Store.LoadGli();
+            output.AppendText((string.IsNullOrEmpty(content) ? "(empty)" : content) + Environment.NewLine + Environment.NewLine);
+        }
+        else if (cmd.Equals("help", StringComparison.OrdinalIgnoreCase) ||
+                 cmd.Equals("ceh", StringComparison.OrdinalIgnoreCase))
+        {
+            output.AppendText($"Available commands: cld, cev, gli, whoami, ipconfig, cls, exit{Environment.NewLine}{Environment.NewLine}");
         }
         else
         {
@@ -2642,6 +2996,12 @@ internal sealed class ManageWindow : Form
             AutoSize = true
         };
 
+        var gli = new Button
+        {
+            Text = "gli",
+            AutoSize = true
+        };
+
         var close = new Button
         {
             Text = "Close",
@@ -2649,12 +3009,13 @@ internal sealed class ManageWindow : Form
         };
 
         buttons.Controls.AddRange(
-            [add, edit, remove, close]);
+            [add, edit, remove, gli, close]);
 
         Controls.Add(grid);
         Controls.Add(buttons);
 
         add.Click += (_, _) => Edit(null);
+        gli.Click += (_, _) => EditGli();
 
         edit.Click += (_, _) =>
         {
@@ -2753,6 +3114,87 @@ internal sealed class ManageWindow : Form
         updated.Remove(selected);
 
         Commit(updated, "Client data removed");
+    }
+
+    private void EditGli()
+    {
+        try
+        {
+            using var dialog = new GliEditor(Store.LoadGli());
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+                return;
+
+            Store.SaveGli(dialog.ContentText);
+            log("GLI text updated");
+        }
+        catch (Exception ex)
+        {
+            UI.Error(this, ex);
+        }
+    }
+}
+
+internal sealed class GliEditor : Form
+{
+    private readonly TextBox input = new();
+
+    public string ContentText => input.Text;
+
+    public GliEditor(string initialText)
+    {
+        UI.Style(
+            this,
+            "gli — Command output",
+            620,
+            400);
+
+        StartPosition = FormStartPosition.CenterParent;
+
+        input.Dock = DockStyle.Fill;
+        input.Multiline = true;
+        input.AcceptsReturn = true;
+        input.AcceptsTab = true;
+        input.WordWrap = true;
+        input.ScrollBars = ScrollBars.Vertical;
+        input.Font = new Font("Consolas", 10F);
+        input.Text = initialText;
+
+        var contentPanel = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(12)
+        };
+        contentPanel.Controls.Add(input);
+
+        var save = new Button
+        {
+            Text = "Save",
+            AutoSize = true,
+            DialogResult = DialogResult.OK
+        };
+
+        var cancel = new Button
+        {
+            Text = "Cancel",
+            AutoSize = true,
+            DialogResult = DialogResult.Cancel
+        };
+
+        var bar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 44,
+            FlowDirection = FlowDirection.RightToLeft,
+            Padding = new Padding(12, 8, 12, 8),
+            BackColor = SystemColors.Control
+        };
+
+        bar.Controls.AddRange([cancel, save]);
+
+        Controls.Add(contentPanel);
+        Controls.Add(bar);
+
+        CancelButton = cancel;
     }
 }
 
