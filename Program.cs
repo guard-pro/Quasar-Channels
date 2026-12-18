@@ -9,6 +9,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -130,6 +131,9 @@ internal static class Store
 
 internal static class VisualAssets
 {
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DestroyIcon(IntPtr hIcon);
+
     private static Stream Resource(string name) =>
         typeof(VisualAssets).Assembly
             .GetManifestResourceStream(
@@ -139,12 +143,233 @@ internal static class VisualAssets
 
     public static Icon AppIcon { get; } = LoadIcon();
 
+    public static Icon ClientMonitorIcon { get; } = CreateMonitorIcon();
+    public static Icon FileManagerIcon { get; } = CreateFolderWindowIcon();
+    public static Icon TerminalIcon { get; } = CreateTerminalWindowIcon();
+    public static Icon TcpIcon { get; } = CreateTcpWindowIcon();
+    public static Icon TaskManagerIcon { get; } = CreateTaskManagerWindowIcon();
+    public static Icon StartupIcon { get; } = CreateStartupWindowIcon();
+    public static Icon RegistryIcon { get; } = CreateRegistryWindowIcon();
+    public static Icon ActivityIcon { get; } = CreateActivityWindowIcon();
+    public static Icon SupportIcon { get; } = CreateSupportWindowIcon();
+
     private static Icon LoadIcon()
     {
         using var stream = Resource("Channels.ico");
         using var icon = new Icon(stream);
 
         return (Icon)icon.Clone();
+    }
+
+    private static Icon BitmapToIcon(Bitmap bmp)
+    {
+        IntPtr hIcon = bmp.GetHicon();
+        try
+        {
+            using var temp = Icon.FromHandle(hIcon);
+            return (Icon)temp.Clone();
+        }
+        finally
+        {
+            DestroyIcon(hIcon);
+        }
+    }
+
+    private static Icon CreateMonitorIcon()
+    {
+        using var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.Transparent);
+
+        using var bezel = new SolidBrush(Color.FromArgb(45, 55, 72));
+        using var screen = new LinearGradientBrush(
+            new Rectangle(4, 5, 24, 15),
+            Color.FromArgb(56, 189, 248),
+            Color.FromArgb(2, 132, 199),
+            LinearGradientMode.ForwardDiagonal);
+        using var stand = new SolidBrush(Color.FromArgb(100, 116, 139));
+        using var border = new Pen(Color.FromArgb(30, 41, 59), 1.5f);
+
+        g.FillRectangle(bezel, 2, 3, 28, 19);
+        g.DrawRectangle(border, 2, 3, 27, 18);
+        g.FillRectangle(screen, 4, 5, 24, 15);
+        g.FillRectangle(stand, 13, 22, 6, 4);
+        g.FillRectangle(stand, 9, 26, 14, 3);
+
+        return BitmapToIcon(bmp);
+    }
+
+    private static Icon CreateFolderWindowIcon()
+    {
+        using var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.Transparent);
+
+        using var tab = new SolidBrush(Color.FromArgb(217, 160, 10));
+        using var body = new SolidBrush(Color.FromArgb(250, 204, 21));
+        using var border = new Pen(Color.FromArgb(161, 98, 7), 1.5f);
+
+        g.FillRectangle(tab, 3, 6, 11, 5);
+        g.FillRectangle(body, 3, 10, 26, 17);
+        g.DrawRectangle(border, 3, 10, 25, 16);
+
+        return BitmapToIcon(bmp);
+    }
+
+    private static Icon CreateTerminalWindowIcon()
+    {
+        using var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.Transparent);
+
+        using var bg = new SolidBrush(Color.FromArgb(24, 24, 27));
+        using var top = new SolidBrush(Color.FromArgb(63, 63, 70));
+        using var border = new Pen(Color.FromArgb(113, 113, 122), 1.5f);
+        using var promptPen = new Pen(Color.FromArgb(74, 222, 128), 2.4f);
+
+        g.FillRectangle(bg, 2, 4, 28, 24);
+        g.FillRectangle(top, 2, 4, 28, 5);
+        g.DrawRectangle(border, 2, 4, 27, 23);
+
+        g.DrawLines(promptPen, [new Point(7, 13), new Point(12, 17), new Point(7, 21)]);
+        g.DrawLine(promptPen, 15, 21, 23, 21);
+
+        return BitmapToIcon(bmp);
+    }
+
+    private static Icon CreateTcpWindowIcon()
+    {
+        using var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.Transparent);
+
+        using var linePen = new Pen(Color.FromArgb(59, 130, 246), 2.2f);
+        using var nodeBrush = new SolidBrush(Color.FromArgb(37, 99, 235));
+        using var accentBrush = new SolidBrush(Color.FromArgb(14, 165, 233));
+
+        g.DrawLine(linePen, 16, 8, 8, 22);
+        g.DrawLine(linePen, 16, 8, 24, 22);
+        g.DrawLine(linePen, 8, 22, 24, 22);
+
+        g.FillEllipse(nodeBrush, 11, 3, 10, 10);
+        g.FillEllipse(accentBrush, 3, 17, 10, 10);
+        g.FillEllipse(accentBrush, 19, 17, 10, 10);
+
+        return BitmapToIcon(bmp);
+    }
+
+    private static Icon CreateTaskManagerWindowIcon()
+    {
+        using var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.Transparent);
+
+        using var bg = new SolidBrush(Color.FromArgb(240, 253, 244));
+        using var border = new Pen(Color.FromArgb(22, 163, 74), 1.8f);
+        using var wave = new Pen(Color.FromArgb(21, 128, 61), 2.4f);
+
+        g.FillRectangle(bg, 3, 5, 26, 22);
+        g.DrawRectangle(border, 3, 5, 25, 21);
+        g.DrawLines(wave,
+        [
+            new Point(5, 18),
+            new Point(10, 18),
+            new Point(13, 10),
+            new Point(17, 23),
+            new Point(21, 14),
+            new Point(27, 14)
+        ]);
+
+        return BitmapToIcon(bmp);
+    }
+
+    private static Icon CreateStartupWindowIcon()
+    {
+        using var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.Transparent);
+
+        using var circle = new SolidBrush(Color.FromArgb(37, 99, 235));
+        using var play = new SolidBrush(Color.White);
+
+        g.FillEllipse(circle, 3, 3, 26, 26);
+        g.FillPolygon(play, [new Point(13, 9), new Point(23, 16), new Point(13, 23)]);
+
+        return BitmapToIcon(bmp);
+    }
+
+    private static Icon CreateRegistryWindowIcon()
+    {
+        using var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.Transparent);
+
+        using var c1 = new SolidBrush(Color.FromArgb(14, 165, 233));
+        using var c2 = new SolidBrush(Color.FromArgb(3, 105, 161));
+        using var c3 = new SolidBrush(Color.FromArgb(56, 189, 248));
+        using var border = new Pen(Color.FromArgb(12, 74, 110), 1.2f);
+
+        g.FillRectangle(c1, 5, 14, 10, 10);
+        g.DrawRectangle(border, 5, 14, 10, 10);
+
+        g.FillRectangle(c2, 16, 16, 10, 10);
+        g.DrawRectangle(border, 16, 16, 10, 10);
+
+        g.FillRectangle(c3, 11, 5, 10, 10);
+        g.DrawRectangle(border, 11, 5, 10, 10);
+
+        return BitmapToIcon(bmp);
+    }
+
+    private static Icon CreateActivityWindowIcon()
+    {
+        using var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.Transparent);
+
+        using var bg = new SolidBrush(Color.White);
+        using var border = new Pen(Color.FromArgb(71, 85, 105), 1.5f);
+        using var b1 = new SolidBrush(Color.FromArgb(0, 120, 215));
+        using var b2 = new SolidBrush(Color.FromArgb(22, 163, 74));
+        using var b3 = new SolidBrush(Color.FromArgb(245, 158, 11));
+
+        g.FillRectangle(bg, 3, 4, 26, 24);
+        g.DrawRectangle(border, 3, 4, 25, 23);
+
+        g.FillRectangle(b1, 7, 16, 4, 9);
+        g.FillRectangle(b2, 14, 10, 4, 15);
+        g.FillRectangle(b3, 21, 13, 4, 12);
+
+        return BitmapToIcon(bmp);
+    }
+
+    private static Icon CreateSupportWindowIcon()
+    {
+        using var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.Transparent);
+
+        using var circle = new SolidBrush(Color.FromArgb(2, 132, 199));
+        using var font = new Font("Segoe UI", 16F, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var sf = new StringFormat
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center
+        };
+
+        g.FillEllipse(circle, 3, 3, 26, 26);
+        g.DrawString("?", font, Brushes.White, new RectangleF(3, 3, 26, 26), sf);
+
+        return BitmapToIcon(bmp);
     }
 
     private static readonly Dictionary<string, string>
@@ -633,31 +858,31 @@ internal sealed class MainWindow : Form
 
             ClientItem(
                 "File Manager",
-                SystemIcons.Application),
+                VisualAssets.FileManagerIcon),
 
             ClientItem(
                 "Startup Manager",
-                SystemIcons.Application),
+                VisualAssets.StartupIcon),
 
             ClientItem(
                 "Task Manager",
-                SystemIcons.Application),
+                VisualAssets.TaskManagerIcon),
 
             ClientItem(
                 "Remote Shell",
-                SystemIcons.Application),
+                VisualAssets.TerminalIcon),
 
             ClientItem(
                 "TCP Connections",
-                SystemIcons.Information),
+                VisualAssets.TcpIcon),
 
             ClientItem(
                 "Reverse Proxy",
-                SystemIcons.Information),
+                VisualAssets.TerminalIcon),
 
             ClientItem(
                 "Registry Editor",
-                SystemIcons.Application)
+                VisualAssets.RegistryIcon)
         ]);
 
         var execute =
@@ -667,11 +892,11 @@ internal sealed class MainWindow : Form
         [
             ClientItem(
                 "Local File...",
-                SystemIcons.Application),
+                VisualAssets.FileManagerIcon),
 
             ClientItem(
                 "Web File...",
-                SystemIcons.Information)
+                VisualAssets.FileManagerIcon)
         ]);
 
         var actions =
@@ -701,7 +926,7 @@ internal sealed class MainWindow : Form
 
         var activityMonitorItem = ClientItem(
             "Activity Monitor",
-            SystemIcons.Information);
+            VisualAssets.ActivityIcon);
 
         var monitoring =
             Branch("Monitoring", SystemIcons.Information);
@@ -713,7 +938,7 @@ internal sealed class MainWindow : Form
         ]);
 
         var support =
-            Branch("User Support", SystemIcons.Question);
+            Branch("User Support", VisualAssets.SupportIcon);
 
         support.DropDownItems.AddRange(
         [
@@ -723,12 +948,12 @@ internal sealed class MainWindow : Form
 
             ClientItem(
                 "Support preview",
-                SystemIcons.Question)
+                VisualAssets.SupportIcon)
         ]);
 
         var connectionPreviewItem = ClientItem(
             "Connection preview",
-            SystemIcons.Information);
+            VisualAssets.TerminalIcon);
 
         var management =
             Branch(
@@ -1068,9 +1293,9 @@ internal sealed class WindowsBufferingSpinner : Control
     private readonly Stopwatch clock = Stopwatch.StartNew();
 
     private const int DotCount = 5;
-    private const double CycleSeconds = 3.2;
-    private const double DotDelaySeconds = 0.17;
-    private const double ActiveSpanSeconds = 2.35;
+    private const double CycleSeconds = 5.4;
+    private const double DotDelaySeconds = 0.27;
+    private const double ActiveSpanSeconds = 4.1;
 
     public WindowsBufferingSpinner()
     {
@@ -1110,15 +1335,9 @@ internal sealed class WindowsBufferingSpinner : Control
             if (tLocal < 0 || tLocal > ActiveSpanSeconds)
                 continue;
 
-            double p = tLocal / ActiveSpanSeconds; // 0..1
+            double p = tLocal / ActiveSpanSeconds;
 
-            // Authentic Windows ease-in-out orbital acceleration across two revolutions
-            double eased = p < 0.5
-                ? 0.5 * (1.0 - Math.Cos(Math.PI * (p * 2.0))) * 0.5
-                : 0.5 + 0.5 * (1.0 - Math.Cos(Math.PI * ((p - 0.5) * 2.0))) * 0.5;
-
-            // Blend smooth orbital speed with slow apex at top/bottom like Windows ring
-            double angleDeg = 90.0 + (p * 720.0) - (58.0 * Math.Sin(p * Math.PI * 4.0)) + (eased * 0.0);
+            double angleDeg = 90.0 + (p * 720.0) - (52.0 * Math.Sin(p * Math.PI * 4.0));
             double angleRad = angleDeg * Math.PI / 180.0;
 
             float x = cx + (float)(radius * Math.Cos(angleRad));
@@ -1181,7 +1400,7 @@ internal sealed class ConnectedClientWindow : Form
 
     private readonly System.Windows.Forms.Timer delayTimer = new()
     {
-        Interval = 300_000 // 5 minutes
+        Interval = 300_000
     };
 
     public ConnectedClientWindow(Device device)
@@ -1192,6 +1411,7 @@ internal sealed class ConnectedClientWindow : Form
             820,
             520);
 
+        Icon = VisualAssets.ClientMonitorIcon;
         BackColor = WindowsBlue;
         ForeColor = Color.White;
         DoubleBuffered = true;
@@ -1282,6 +1502,8 @@ internal sealed class FileManagerWindow : Form
             $"{titlePrefix} — {device.IP} ({device.UserPC})",
             900,
             560);
+
+        Icon = VisualAssets.FileManagerIcon;
 
         var topBar = new Panel
         {
@@ -1391,7 +1613,6 @@ internal sealed class FileManagerWindow : Form
 
     private void PopulateDeterministicFiles(Device device)
     {
-        // Deterministic seed per entry: unique for every entry, identical forever for that entry.
         var rng = DeviceSeed.CreateRandom(device, "file_manager_v1");
         var baseDate = new DateTime(2026, 11, 20, 9, 0, 0);
 
@@ -1486,6 +1707,7 @@ internal sealed class TerminalWindow : Form
             820,
             500);
 
+        Icon = VisualAssets.TerminalIcon;
         BackColor = Color.FromArgb(12, 12, 12);
         ForeColor = Color.FromArgb(204, 204, 204);
 
@@ -1568,25 +1790,25 @@ internal sealed class TerminalWindow : Form
                 int port = rng.Next(1080, 9080);
                 sb.AppendLine($"[*] Initializing SOCKS5 reverse proxy channel -> {device.IP}");
                 sb.AppendLine($"[*] Local bind: 127.0.0.1:{port}");
-                sb.AppendLine($"[*] Tunnel cipher: TLS 1.3 / AES-256-GCM");
+                sb.AppendLine("[*] Tunnel cipher: TLS 1.3 / AES-256-GCM");
                 sb.AppendLine($"[+] Handshake established ({rng.Next(18, 64)} ms)");
                 sb.AppendLine("[*] Waiting for forwarded streams...");
                 break;
 
             case "Shutdown":
-                sb.AppendLine($"{promptPrefix}shutdown /s /t 0");
+                sb.AppendLine($"{promptPrefix}power-action --mode shutdown");
                 sb.AppendLine($"[*] Power-off request queued for {device.IP} ({device.UserPC})");
                 sb.AppendLine("[*] Awaiting endpoint acknowledgement...");
                 break;
 
             case "Restart":
-                sb.AppendLine($"{promptPrefix}shutdown /r /t 0");
+                sb.AppendLine($"{promptPrefix}power-action --mode restart");
                 sb.AppendLine($"[*] Reboot request queued for {device.IP} ({device.UserPC})");
                 sb.AppendLine("[*] Awaiting endpoint acknowledgement...");
                 break;
 
             case "Standby":
-                sb.AppendLine($"{promptPrefix}rundll32.exe powrprof.dll,SetSuspendState 0,1,0");
+                sb.AppendLine($"{promptPrefix}power-action --mode standby");
                 sb.AppendLine($"[*] Standby transition queued for {device.IP} ({device.UserPC})");
                 sb.AppendLine("[*] Awaiting endpoint acknowledgement...");
                 break;
@@ -1669,6 +1891,8 @@ internal sealed class TcpConnectionsWindow : Form
             $"TCP Connections — {device.IP} ({device.UserPC})",
             880,
             500);
+
+        Icon = VisualAssets.TcpIcon;
 
         var toolbar = new FlowLayoutPanel
         {
@@ -1762,6 +1986,8 @@ internal sealed class TaskManagerWindow : Form
             840,
             520);
 
+        Icon = VisualAssets.TaskManagerIcon;
+
         list.Dock = DockStyle.Fill;
         list.View = View.Details;
         list.FullRowSelect = true;
@@ -1850,6 +2076,8 @@ internal sealed class StartupManagerWindow : Form
             860,
             460);
 
+        Icon = VisualAssets.StartupIcon;
+
         var list = new ListView
         {
             Dock = DockStyle.Fill,
@@ -1920,6 +2148,8 @@ internal sealed class RegistryEditorWindow : Form
             $"Registry Editor — {device.IP} ({device.UserPC})",
             900,
             540);
+
+        Icon = VisualAssets.RegistryIcon;
 
         var pathBar = new TextBox
         {
@@ -2051,6 +2281,8 @@ internal sealed class ActivityMonitorWindow : Form
             820,
             520);
 
+        Icon = VisualAssets.ActivityIcon;
+
         for (int i = 0; i < 40; i++)
         {
             cpuHistory.Enqueue(rng.Next(8, 35));
@@ -2181,6 +2413,7 @@ internal sealed class SupportPreviewWindow : Form
             520,
             340);
 
+        Icon = VisualAssets.SupportIcon;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
