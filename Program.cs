@@ -259,45 +259,36 @@ internal static class CliRunner
             string[] directCommands = ["cld", "cev", "cef", "cej", "cec", "ceh", "gli"];
             foreach (string cmd in directCommands)
             {
-                string shim =
-                    "@echo off
-" +
-                    "setlocal
-" +
-                    "set "OUT=%TEMP%\cq_%RANDOM%_%RANDOM%.tmp"
-" +
-                    $"start "" /b /wait "{exePath}" {cmd} %* > "%OUT%" 2>&1
-" +
-                    "type "%OUT%"
-" +
-                    "del /q "%OUT%" >nul 2>&1
-";
+                string[] lines =
+                [
+                    "@echo off",
+                    "setlocal",
+                    "set \"OUT=%TEMP%\\cq_%RANDOM%_%RANDOM%.tmp\"",
+                    $"start \"\" /b /wait \"{exePath}\" {cmd} %* > \"%OUT%\" 2>&1",
+                    "type \"%OUT%\"",
+                    "del /q \"%OUT%\" >nul 2>&1"
+                ];
 
                 File.WriteAllText(
                     Path.Combine(binDir, cmd + ".cmd"),
-                    shim,
+                    string.Join("\r\n", lines) + "\r\n",
                     Encoding.ASCII);
             }
 
-            string cqShim =
-                "@echo off
-" +
-                "setlocal
-" +
-                $"if "%~1"=="" (start "" "{exePath}" & exit /b 0)
-" +
-                "set "OUT=%TEMP%\cq_%RANDOM%_%RANDOM%.tmp"
-" +
-                $"start "" /b /wait "{exePath}" %* > "%OUT%" 2>&1
-" +
-                "type "%OUT%"
-" +
-                "del /q "%OUT%" >nul 2>&1
-";
+            string[] cqLines =
+            [
+                "@echo off",
+                "setlocal",
+                $"if \"%~1\"==\"\" (start \"\" \"{exePath}\" & exit /b 0)",
+                "set \"OUT=%TEMP%\\cq_%RANDOM%_%RANDOM%.tmp\"",
+                $"start \"\" /b /wait \"{exePath}\" %* > \"%OUT%\" 2>&1",
+                "type \"%OUT%\"",
+                "del /q \"%OUT%\" >nul 2>&1"
+            ];
 
             File.WriteAllText(
                 Path.Combine(binDir, "cq.cmd"),
-                cqShim,
+                string.Join("\r\n", cqLines) + "\r\n",
                 Encoding.ASCII);
 
             string currentPath = Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User) ?? "";
@@ -305,7 +296,7 @@ internal static class CliRunner
                 .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
             bool exists = parts.Any(p =>
-                string.Equals(p.TrimEnd('\'), binDir.TrimEnd('\'), StringComparison.OrdinalIgnoreCase));
+                string.Equals(p.TrimEnd('\\'), binDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
 
             if (!exists)
             {
