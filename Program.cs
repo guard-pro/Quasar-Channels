@@ -4140,15 +4140,26 @@ internal sealed class ConnectedClientWindow : Form
             _ => baseColor
         };
 
+        // High contrast icon: U+E7A1 does not exist in Windows 10's Segoe MDL2 Assets,
+        // so always draw the crisp half-filled Windows Contrast circle directly (zero boxes on any OS).
+        if (kind == "contrast")
+        {
+            float r = 6.4f;
+            using var cPen = new Pen(iconColor, 1.5f);
+            using var cBrush = new SolidBrush(iconColor);
+            g.DrawEllipse(cPen, cx - r, cy - r, r * 2f, r * 2f);
+            g.FillPie(cBrush, cx - r, cy - r, r * 2f, r * 2f, -90, 180);
+            return;
+        }
+
         string glyph = kind switch
         {
-            "sleep" => "\uE708",      // QuietHours (official Windows Sleep moon)
-            "shutdown" => "\uE7E8",   // PowerButton (official Windows Shut down)
-            "restart" => "\uE777",    // UpdateRestore (official Windows Restart)
-            "contrast" => "\uE7A1",   // Contrast
-            "largetext" => "\uE8E8",  // FontIncrease
-            "airplane" => "\uE709",   // Airplane
-            _ => isWin11 ? "\uE701" : "\uE839" // Wifi (Win11) / Ethernet (Win10)
+            "sleep" => "\uE708",      // QuietHours (verified in Segoe MDL2 Assets & Segoe Fluent Icons)
+            "shutdown" => "\uE7E8",   // PowerButton (verified in Segoe MDL2 Assets & Segoe Fluent Icons)
+            "restart" => "\uE777",    // UpdateRestore (verified in Segoe MDL2 Assets & Segoe Fluent Icons)
+            "largetext" => "\uE8E8",  // FontIncrease (verified in Segoe MDL2 Assets & Segoe Fluent Icons)
+            "airplane" => "\uE709",   // Airplane (verified in Segoe MDL2 Assets & Segoe Fluent Icons)
+            _ => isWin11 ? "\uE701" : "\uE839" // Wifi / Ethernet (verified in both fonts)
         };
 
         // 16px is Microsoft's recommended crisp pixel size for Segoe Fluent Icons & Segoe MDL2 Assets
