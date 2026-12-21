@@ -2456,7 +2456,7 @@ internal sealed class ConnectedClientWindow : Form
     private Rectangle easeBtnRect;
     private Rectangle powerBtnRect;
     private Rectangle flyoutRect;
-    private readonly List<(Rectangle Bounds, string Label, Action OnClick)> flyoutItems = new();
+    private readonly List<(Rectangle Bounds, string IconKind, string Label, bool? ToggleState, Action OnClick)> flyoutItems = new();
     private int hoveredButton = -1; // 0=submit, 1=net, 2=ease, 3=power
     private int hoveredFlyoutIndex = -1;
 
@@ -3008,25 +3008,24 @@ internal sealed class ConnectedClientWindow : Form
             return;
 
         int w = ClientSize.Width;
-        int h = ClientSize.Height;
 
         if (flyout == ActiveFlyout.Power)
         {
-            int fw = 152;
-            int itemH = 34;
+            int fw = 164;
+            int itemH = 36;
             int fh = itemH * 3 + 12;
             int fx = Math.Clamp(powerBtnRect.Right - fw, 12, w - fw - 12);
             int fy = powerBtnRect.Top - fh - 8;
             flyoutRect = new Rectangle(fx, fy, fw, fh);
 
-            flyoutItems.Add((new Rectangle(fx + 6, fy + 6, fw - 12, itemH), "⏾  Sleep", EnterSleepMode));
-            flyoutItems.Add((new Rectangle(fx + 6, fy + 6 + itemH, fw - 12, itemH), "⏻  Shut down", () => StartPowerTransition("Shutting down", false)));
-            flyoutItems.Add((new Rectangle(fx + 6, fy + 6 + itemH * 2, fw - 12, itemH), "↻  Restart", () => StartPowerTransition("Restarting", true)));
+            flyoutItems.Add((new Rectangle(fx + 6, fy + 6, fw - 12, itemH), "sleep", "Sleep", null, EnterSleepMode));
+            flyoutItems.Add((new Rectangle(fx + 6, fy + 6 + itemH, fw - 12, itemH), "shutdown", "Shut down", null, () => StartPowerTransition("Shutting down", false)));
+            flyoutItems.Add((new Rectangle(fx + 6, fy + 6 + itemH * 2, fw - 12, itemH), "restart", "Restart", null, () => StartPowerTransition("Restarting", true)));
         }
         else if (flyout == ActiveFlyout.EaseOfAccess)
         {
-            int fw = 210;
-            int itemH = 34;
+            int fw = 232;
+            int itemH = 38;
             int fh = itemH * 2 + 12;
             int fx = winVersion == "Windows 7"
                 ? easeBtnRect.Left
@@ -3036,29 +3035,34 @@ internal sealed class ConnectedClientWindow : Form
 
             flyoutItems.Add((
                 new Rectangle(fx + 6, fy + 6, fw - 12, itemH),
-                (highContrast ? "☑  " : "☐  ") + "High contrast",
+                "contrast",
+                "High contrast",
+                highContrast,
                 () => { highContrast = !highContrast; RebuildFlyoutItems(); Invalidate(); }));
 
             flyoutItems.Add((
                 new Rectangle(fx + 6, fy + 6 + itemH, fw - 12, itemH),
-                (largeText ? "☑  " : "☐  ") + "Large text",
+                "largetext",
+                "Large text",
+                largeText,
                 () => { largeText = !largeText; RebuildFlyoutItems(); Invalidate(); }));
         }
         else if (flyout == ActiveFlyout.Network)
         {
-            int fw = 236;
-            int fh = 104;
+            int fw = 252;
+            int fh = 110;
             int fx = Math.Clamp(netBtnRect.Right - fw, 12, w - fw - 12);
             int fy = netBtnRect.Top - fh - 8;
             flyoutRect = new Rectangle(fx, fy, fw, fh);
 
             flyoutItems.Add((
-                new Rectangle(fx + 6, fy + fh - 38, fw - 12, 32),
-                (airplaneMode ? "✈  Airplane mode: On" : "🌐  Ethernet0: Connected"),
+                new Rectangle(fx + 6, fy + fh - 42, fw - 12, 36),
+                "airplane",
+                "Airplane mode",
+                airplaneMode,
                 () => { airplaneMode = !airplaneMode; RebuildFlyoutItems(); Invalidate(); }));
         }
     }
-
     protected override void OnPaintBackground(PaintEventArgs e)
     {
         // Handled completely inside OnPaint to eliminate any flicker or box artifacts on resize/maximize
@@ -3543,11 +3547,18 @@ internal sealed class ConnectedClientWindow : Form
         if (flyoutRect.IsEmpty)
             return;
 
-        int radius = winVersion == "Windows 11" ? 8 : (winVersion == "Windows 7" ? 4 : 2);
+        int radius = winVersion == "Windows 11" ? 8 : (winVersion == "Windows 7" ? 5 : 2);
+
+        // Soft drop shadow behind flyout card
+        var shadowRect = new Rectangle(flyoutRect.X + 2, flyoutRect.Y + 4, flyoutRect.Width, flyoutRect.Height);
+        using (var sp = RoundedRect(shadowRect, radius))
+        using (var sb = new SolidBrush(Color.FromArgb(95, 0, 0, 0)))
+            g.FillPath(sb, sp);
+
         using var path = RoundedRect(flyoutRect, radius);
-        using (var bg = new SolidBrush(Color.FromArgb(238, 32, 34, 38)))
+        using (var bg = new SolidBrush(Color.FromArgb(242, 30, 32, 36)))
             g.FillPath(bg, path);
-        using (var border = new Pen(Color.FromArgb(110, 255, 255, 255), 1f))
+        using (var border = new Pen(Color.FromArgb(95, 255, 255, 255), 1f))
             g.DrawPath(border, path);
 
         if (flyout == ActiveFlyout.Network)
@@ -3555,13 +3566,19 @@ internal sealed class ConnectedClientWindow : Form
             using var titleFont = new Font("Segoe UI Semibold", 9.5F);
             using var subFont = new Font("Segoe UI", 8.5F);
             using var white = new SolidBrush(Color.White);
-            using var muted = new SolidBrush(Color.FromArgb(185, 210, 225));
+            using var muted = new SolidBrush(Color.FromArgb(180, 206, 224));
+
+            DrawFlyoutIcon(g, airplaneMode ? "airplane" : "network", flyoutRect.X + 22, flyoutRect.Y + 26);
+
             g.DrawString(
-                airplaneMode ? "No internet connection" : "Ethernet0 — Connected",
-                titleFont, white, flyoutRect.X + 12, flyoutRect.Y + 12);
+                airplaneMode ? "No internet connection" : "Ethernet0  •  Connected",
+                titleFont, white, flyoutRect.X + 40, flyoutRect.Y + 12);
             g.DrawString(
                 $"IPv4: {device.IP}  •  Secured",
-                subFont, muted, flyoutRect.X + 12, flyoutRect.Y + 34);
+                subFont, muted, flyoutRect.X + 40, flyoutRect.Y + 32);
+
+            using var sep = new Pen(Color.FromArgb(45, 255, 255, 255), 1f);
+            g.DrawLine(sep, flyoutRect.X + 10, flyoutRect.Y + 58, flyoutRect.Right - 10, flyoutRect.Y + 58);
         }
 
         using var itemFont = new Font("Segoe UI", 9.5F, FontStyle.Regular);
@@ -3572,16 +3589,120 @@ internal sealed class ConnectedClientWindow : Form
             var item = flyoutItems[i];
             if (hoveredFlyoutIndex == i)
             {
-                using var hov = new SolidBrush(Color.FromArgb(65, 255, 255, 255));
-                using var ip = RoundedRect(item.Bounds, radius);
+                using var hov = new SolidBrush(Color.FromArgb(55, 255, 255, 255));
+                using var ip = RoundedRect(item.Bounds, Math.Max(2, radius - 2));
                 g.FillPath(hov, ip);
             }
 
-            var textRect = new Rectangle(item.Bounds.X + 10, item.Bounds.Y, item.Bounds.Width - 16, item.Bounds.Height);
+            float iconCx = item.Bounds.X + 18;
+            float iconCy = item.Bounds.Y + item.Bounds.Height / 2f;
+            DrawFlyoutIcon(g, item.IconKind, iconCx, iconCy);
+
+            int rightReserve = item.ToggleState.HasValue ? 46 : 8;
+            var textRect = new Rectangle(
+                item.Bounds.X + 36,
+                item.Bounds.Y,
+                item.Bounds.Width - 36 - rightReserve,
+                item.Bounds.Height);
             g.DrawString(item.Label, itemFont, Brushes.White, textRect, sf);
+
+            if (item.ToggleState.HasValue)
+            {
+                DrawMiniToggle(g, item.Bounds.Right - 40, item.Bounds.Y + (item.Bounds.Height - 16) / 2, 32, 16, item.ToggleState.Value);
+            }
         }
     }
 
+    private static void DrawMiniToggle(Graphics g, int x, int y, int w, int h, bool on)
+    {
+        var rect = new Rectangle(x, y, w, h);
+        using var pill = RoundedRect(rect, h / 2);
+        using (var bg = new SolidBrush(on ? Color.FromArgb(0, 120, 215) : Color.FromArgb(88, 94, 104)))
+            g.FillPath(bg, pill);
+        using (var border = new Pen(Color.FromArgb(140, 255, 255, 255), 1f))
+            g.DrawPath(border, pill);
+
+        int knob = h - 4;
+        int kx = on ? x + w - knob - 2 : x + 2;
+        using var kb = new SolidBrush(Color.White);
+        g.FillEllipse(kb, kx, y + 2, knob, knob);
+    }
+
+    private static void DrawFlyoutIcon(Graphics g, string kind, float cx, float cy)
+    {
+        using var pen = new Pen(Color.FromArgb(240, 255, 255, 255), 1.6f)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round
+        };
+
+        switch (kind)
+        {
+            case "sleep":
+            {
+                // Crisp crescent moon
+                using var moon = new GraphicsPath();
+                moon.AddArc(cx - 7, cy - 7, 14, 14, 40, 250);
+                moon.AddArc(cx - 3, cy - 8, 12, 12, 260, -195);
+                moon.CloseFigure();
+                g.DrawPath(pen, moon);
+                break;
+            }
+
+            case "shutdown":
+            {
+                DrawPowerGlyph(g, cx, cy, 6.8f, Color.White);
+                break;
+            }
+
+            case "restart":
+            {
+                // Crisp circular restart arrow
+                g.DrawArc(pen, cx - 6.8f, cy - 6.8f, 13.6f, 13.6f, -55, 295);
+                g.DrawLines(pen, [
+                    new PointF(cx + 2.2f, cy - 8.2f),
+                    new PointF(cx + 5.6f, cy - 5.2f),
+                    new PointF(cx + 1.8f, cy - 3.0f)
+                ]);
+                break;
+            }
+
+            case "contrast":
+            {
+                g.DrawEllipse(pen, cx - 6.8f, cy - 6.8f, 13.6f, 13.6f);
+                using var br = new SolidBrush(Color.FromArgb(230, 255, 255, 255));
+                g.FillPie(br, cx - 6.8f, cy - 6.8f, 13.6f, 13.6f, -90, 180);
+                break;
+            }
+
+            case "largetext":
+            {
+                using var f = new Font("Segoe UI Semibold", 9F);
+                g.DrawString("A+", f, Brushes.White, cx - 8.5f, cy - 7.5f);
+                break;
+            }
+
+            case "airplane":
+            {
+                // Clean minimalist airplane silhouette
+                g.DrawLine(pen, cx - 7, cy, cx + 7, cy);
+                g.DrawLine(pen, cx - 1, cy - 6, cx + 2, cy);
+                g.DrawLine(pen, cx - 1, cy + 6, cx + 2, cy);
+                g.DrawLine(pen, cx - 6, cy - 3, cx - 4, cy);
+                g.DrawLine(pen, cx - 6, cy + 3, cx - 4, cy);
+                break;
+            }
+
+            default:
+            {
+                // Network globe icon
+                g.DrawEllipse(pen, cx - 7, cy - 7, 14, 14);
+                g.DrawEllipse(pen, cx - 3.5f, cy - 7, 7, 14);
+                g.DrawLine(pen, cx - 7, cy, cx + 7, cy);
+                break;
+            }
+        }
+    }
     private static void DrawUserAvatarCircle(Graphics g, int x, int y, int size, Color fill)
     {
         using (var bg = new SolidBrush(fill))
