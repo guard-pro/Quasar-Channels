@@ -344,6 +344,7 @@ public sealed class Device
     public string Country { get; set; } = "";
     public string OS { get; set; } = "";
     public string AccountType { get; set; } = "";
+    public bool Glitch { get; set; } = false;
 
     public string[] Values() =>
         [IP, Tag, UserPC, Version, Status,
@@ -1606,47 +1607,238 @@ internal sealed class MainWindow : Form
     }
 }
 
-internal sealed class WindowsBufferingSpinner : Control
+internal sealed class ToggleSwitch : Control
 {
-    private readonly System.Windows.Forms.Timer animTimer = new() { Interval = 16 };
+    private bool isChecked;
+
+    public bool Checked
+    {
+        get => isChecked;
+        set
+        {
+            if (isChecked == value)
+                return;
+            isChecked = value;
+            Invalidate();
+            CheckedChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public event EventHandler? CheckedChanged;
+
+    public ToggleSwitch()
+    {
+        SetStyle(
+            ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.UserPaint |
+            ControlStyles.ResizeRedraw,
+            true);
+
+        Size = new Size(88, 24);
+        Cursor = Cursors.Hand;
+    }
+
+    protected override void OnClick(EventArgs e)
+    {
+        base.OnClick(e);
+        Checked = !Checked;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Parent?.BackColor ?? Color.White);
+
+        int trackW = 44;
+        int trackH = 22;
+        int trackY = (Height - trackH) / 2;
+        var trackRect = new Rectangle(0, trackY, trackW, trackH);
+
+        using var path = RoundedPill(trackRect);
+        using var trackBrush = new SolidBrush(
+            isChecked ? Color.FromArgb(0, 120, 215) : Color.FromArgb(180, 188, 198));
+        g.FillPath(trackBrush, path);
+
+        int knobSize = trackH - 4;
+        int knobX = isChecked ? trackW - knobSize - 2 : 2;
+        int knobY = trackY + 2;
+        using var knobBrush = new SolidBrush(Color.White);
+        g.FillEllipse(knobBrush, knobX, knobY, knobSize, knobSize);
+
+        string label = isChecked ? "Yes" : "No";
+        using var textFont = new Font("Segoe UI", 9F, isChecked ? FontStyle.Bold : FontStyle.Regular);
+        using var textBrush = new SolidBrush(isChecked ? Color.FromArgb(0, 120, 215) : Color.DimGray);
+        g.DrawString(label, textFont, textBrush, trackW + 8, (Height - 16) / 2f);
+    }
+
+    private static GraphicsPath RoundedPill(Rectangle rect)
+    {
+        int r = rect.Height;
+        var path = new GraphicsPath();
+        path.AddArc(rect.X, rect.Y, r, r, 90, 180);
+        path.AddArc(rect.Right - r, rect.Y, r, r, 270, 180);
+        path.CloseFigure();
+        return path;
+    }
+}
+
+internal sealed class ConnectedClientWindow : Form
+{
+    private static readonly Color WindowsBlue = Color.FromArgb(0, 120, 215);
+
+    private readonly System.Windows.Forms.Timer animTimer = new();
+    private readonly System.Windows.Forms.Timer delayTimer = new() { Interval = 300_000 };
+    private readonly System.Windows.Forms.Timer? glitchExitTimer;
     private readonly Stopwatch clock = Stopwatch.StartNew();
+    private readonly Random glitchRng = new();
+    private readonly bool glitchMode;
+
+    private bool showDelayedText;
+    private double renderedElapsed;
+    private int glitchOffsetX;
+    private int glitchOffsetY;
+    private int glitchTextDots = 2;
 
     private const int DotCount = 5;
     private const double CycleSeconds = 5.4;
     private const double DotDelaySeconds = 0.27;
     private const double ActiveSpanSeconds = 4.1;
 
-    public WindowsBufferingSpinner()
+    public ConnectedClientWindow(Device device)
     {
+        glitchMode = device.Glitch;
+
+        UI.Style(
+            this,
+            $"{device.IP} - Connected",
+            820,
+            520);
+
+        Icon = VisualAssets.ClientMonitorIcon;
+        BackColor = WindowsBlue;
+        ForeColor = Color.White;
+
         SetStyle(
             ControlStyles.AllPaintingInWmPaint |
             ControlStyles.OptimizedDoubleBuffer |
             ControlStyles.UserPaint |
-            ControlStyles.ResizeRedraw |
-            ControlStyles.SupportsTransparentBackColor,
+            ControlStyles.ResizeRedraw,
             true);
+        UpdateStyles();
 
-        BackColor = Color.Transparent;
-        Size = new Size(64, 64);
+        animTimer.Interval = glitchMode ? 320 : 16;
+        animTimer.Tick += (_, _) =>
+        {
+            if (glitchMode)
+            {
+                // Very laggy, stuttered frame progression
+                if (glitchRng.Next(3) != 0)
+                    renderedElapsed = clock.Elapsed.TotalSeconds;
 
-        animTimer.Tick += (_, _) => Invalidate();
-        animTimer.Start();
+                glitchOffsetX = glitchRng.Next(-2, 3);
+                glitchOffsetY = glitchRng.Next(-1, 2);
+                glitchTextDots = glitchRng.Next(1, 4);
+                animTimer.Interval = glitchRng.Next(260, 780);
+            }
+            else
+            {
+                renderedElapsed = clock.Elapsed.TotalSeconds;
+                glitchOffsetX = 0;
+                glitchOffsetY = 0;
+            }
+
+            Invalidate();
+        };
+
+        delayTimer.Tick += (_, _) =>
+        {
+            delayTimer.Stop();
+            showDelayedText = true;
+            Invalidate();
+        };
+
+        if (glitchMode)
+        {
+            glitchExitTimer = new System.Windows.Forms.Timer { Interval = 15_000 };
+            glitchExitTimer.Tick += (_, _) =>
+            {
+                glitchExitTimer.Stop();
+                animTimer.Stop();
+                delayTimer.Stop();
+                Application.Exit();
+            };
+        }
+
+        Shown += (_, _) =>
+        {
+            animTimer.Start();
+            delayTimer.Start();
+            glitchExitTimer?.Start();
+        };
+
+        Resize += (_, _) => Invalidate();
+        SizeChanged += (_, _) => Invalidate();
+
+        FormClosed += (_, _) =>
+        {
+            animTimer.Stop();
+            animTimer.Dispose();
+            delayTimer.Stop();
+            delayTimer.Dispose();
+            if (glitchExitTimer is not null)
+            {
+                glitchExitTimer.Stop();
+                glitchExitTimer.Dispose();
+            }
+        };
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        // Handled completely inside OnPaint to eliminate any flicker or box artifacts on resize/maximize
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        base.OnPaint(e);
-
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+        g.Clear(WindowsBlue);
 
-        float cx = Width / 2f;
-        float cy = Height / 2f;
-        float radius = Math.Min(Width, Height) * 0.36f;
-        float dotRadius = Math.Max(2.6f, Math.Min(Width, Height) * 0.055f);
+        int w = ClientSize.Width;
+        int h = ClientSize.Height;
 
-        double elapsed = clock.Elapsed.TotalSeconds % CycleSeconds;
+        const float spinnerSize = 64f;
+        const float gap1 = 18f;
+        const float gap2 = 10f;
+
+        string primaryText = glitchMode
+            ? "Connecting" + new string('.', glitchTextDots) + " Please wait"
+            : "Connecting.. Please wait";
+        const string secondaryText = "It's taking longer than usual";
+
+        using var primaryFont = new Font("Segoe UI", 15F, FontStyle.Regular);
+        using var secondaryFont = new Font("Segoe UI", 10.5F, FontStyle.Regular);
+        using var primaryBrush = new SolidBrush(Color.White);
+        using var secondaryBrush = new SolidBrush(Color.FromArgb(228, 240, 255));
+
+        SizeF primarySize = g.MeasureString(primaryText, primaryFont);
+        SizeF secondarySize = showDelayedText ? g.MeasureString(secondaryText, secondaryFont) : SizeF.Empty;
+
+        float totalHeight = spinnerSize + gap1 + primarySize.Height +
+                            (showDelayedText ? gap2 + secondarySize.Height : 0f);
+
+        float startY = Math.Max(20f, (h - totalHeight) / 2f);
+        float cx = (w / 2f) + glitchOffsetX;
+        float cy = startY + (spinnerSize / 2f) + glitchOffsetY;
+        float radius = spinnerSize * 0.36f;
+        float dotRadius = 3.5f;
+
+        double elapsed = renderedElapsed % CycleSeconds;
 
         for (int i = 0; i < DotCount; i++)
         {
@@ -1670,116 +1862,28 @@ internal sealed class WindowsBufferingSpinner : Control
 
             int alpha = Math.Clamp((int)(alphaFactor * 255), 0, 255);
 
-            using var brush = new SolidBrush(Color.FromArgb(alpha, Color.White));
-            g.FillEllipse(brush, x - dotRadius, y - dotRadius, dotRadius * 2f, dotRadius * 2f);
+            using var dotBrush = new SolidBrush(Color.FromArgb(alpha, Color.White));
+            g.FillEllipse(dotBrush, x - dotRadius, y - dotRadius, dotRadius * 2f, dotRadius * 2f);
         }
-    }
 
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
+        float primaryY = startY + spinnerSize + gap1 + glitchOffsetY;
+        g.DrawString(
+            primaryText,
+            primaryFont,
+            primaryBrush,
+            ((w - primarySize.Width) / 2f) + glitchOffsetX,
+            primaryY);
+
+        if (showDelayedText)
         {
-            animTimer.Stop();
-            animTimer.Dispose();
+            float secondaryY = primaryY + primarySize.Height + gap2;
+            g.DrawString(
+                secondaryText,
+                secondaryFont,
+                secondaryBrush,
+                (w - secondarySize.Width) / 2f,
+                secondaryY);
         }
-        base.Dispose(disposing);
-    }
-}
-
-internal sealed class ConnectedClientWindow : Form
-{
-    private static readonly Color WindowsBlue = Color.FromArgb(0, 120, 215);
-
-    private readonly WindowsBufferingSpinner spinner = new()
-    {
-        Size = new Size(64, 64),
-        BackColor = WindowsBlue
-    };
-
-    private readonly Label primaryLabel = new()
-    {
-        Text = "Connecting.. Please wait",
-        AutoSize = true,
-        ForeColor = Color.White,
-        BackColor = WindowsBlue,
-        Font = new Font("Segoe UI", 15F, FontStyle.Regular),
-        TextAlign = ContentAlignment.MiddleCenter
-    };
-
-    private readonly Label delayedLabel = new()
-    {
-        Text = "It's taking longer than usual",
-        AutoSize = true,
-        ForeColor = Color.FromArgb(228, 240, 255),
-        BackColor = WindowsBlue,
-        Font = new Font("Segoe UI", 10.5F, FontStyle.Regular),
-        TextAlign = ContentAlignment.MiddleCenter,
-        Visible = false
-    };
-
-    private readonly System.Windows.Forms.Timer delayTimer = new()
-    {
-        Interval = 300_000
-    };
-
-    public ConnectedClientWindow(Device device)
-    {
-        UI.Style(
-            this,
-            $"{device.IP} - Connected",
-            820,
-            520);
-
-        Icon = VisualAssets.ClientMonitorIcon;
-        BackColor = WindowsBlue;
-        ForeColor = Color.White;
-        DoubleBuffered = true;
-
-        Controls.Add(spinner);
-        Controls.Add(primaryLabel);
-        Controls.Add(delayedLabel);
-
-        Resize += (_, _) => CenterElements();
-        Shown += (_, _) =>
-        {
-            CenterElements();
-            delayTimer.Start();
-        };
-
-        delayTimer.Tick += (_, _) =>
-        {
-            delayTimer.Stop();
-            delayedLabel.Visible = true;
-            CenterElements();
-        };
-
-        FormClosed += (_, _) =>
-        {
-            delayTimer.Stop();
-            delayTimer.Dispose();
-        };
-
-        CenterElements();
-    }
-
-    private void CenterElements()
-    {
-        int totalHeight = spinner.Height + 18 + primaryLabel.Height +
-                          (delayedLabel.Visible ? 10 + delayedLabel.Height : 0);
-
-        int startY = Math.Max(20, (ClientSize.Height - totalHeight) / 2);
-
-        spinner.Location = new Point(
-            (ClientSize.Width - spinner.Width) / 2,
-            startY);
-
-        primaryLabel.Location = new Point(
-            (ClientSize.Width - primaryLabel.Width) / 2,
-            spinner.Bottom + 18);
-
-        delayedLabel.Location = new Point(
-            (ClientSize.Width - delayedLabel.Width) / 2,
-            primaryLabel.Bottom + 10);
     }
 }
 
@@ -3201,7 +3305,7 @@ internal sealed class DeviceEditor : Form
                 ? "Add device"
                 : "Edit device",
             530,
-            490);
+            530);
 
         StartPosition =
             FormStartPosition.CenterParent;
@@ -3215,7 +3319,7 @@ internal sealed class DeviceEditor : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 2,
-            RowCount = 11,
+            RowCount = 12,
             Padding = new Padding(16)
         };
 
@@ -3258,6 +3362,26 @@ internal sealed class DeviceEditor : Form
             table.Controls.Add(fields[i], 1, i);
         }
 
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+
+        var glitchToggle = new ToggleSwitch
+        {
+            Checked = current?.Glitch ?? false,
+            Anchor = AnchorStyles.Left
+        };
+
+        table.Controls.Add(
+            new Label
+            {
+                Text = "Glitch:",
+                Anchor = AnchorStyles.Left,
+                AutoSize = true
+            },
+            0,
+            9);
+
+        table.Controls.Add(glitchToggle, 1, 9);
+
         var note = new Label
         {
             Text = "Country accepts a name or ISO code.",
@@ -3265,7 +3389,7 @@ internal sealed class DeviceEditor : Form
             AutoSize = true
         };
 
-        table.Controls.Add(note, 0, 9);
+        table.Controls.Add(note, 0, 10);
         table.SetColumnSpan(note, 2);
 
         var save = new Button
@@ -3289,7 +3413,7 @@ internal sealed class DeviceEditor : Form
 
         buttons.Controls.AddRange([save, cancel]);
 
-        table.Controls.Add(buttons, 1, 10);
+        table.Controls.Add(buttons, 1, 11);
 
         Controls.Add(table);
 
@@ -3323,7 +3447,8 @@ internal sealed class DeviceEditor : Form
                 UserStatus = v[5],
                 Country = v[6],
                 OS = v[7],
-                AccountType = v[8]
+                AccountType = v[8],
+                Glitch = glitchToggle.Checked
             };
 
             DialogResult = DialogResult.OK;
