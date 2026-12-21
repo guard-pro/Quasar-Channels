@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Drawing.Text;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -3805,15 +3806,26 @@ internal sealed class ConnectedClientWindow : Form
         using (var eb = new LinearGradientBrush(
             easeBtnRect,
             hoveredButton == 2 || flyout == ActiveFlyout.EaseOfAccess
-                ? Color.FromArgb(190, 155, 215, 255)
-                : Color.FromArgb(140, 120, 195, 255),
-            Color.FromArgb(155, 26, 94, 168),
+                ? Color.FromArgb(225, 130, 198, 255)
+                : Color.FromArgb(205, 86, 162, 232),
+            Color.FromArgb(215, 22, 82, 152),
             LinearGradientMode.Vertical))
         {
             g.FillPath(eb, ep);
-            using var p = new Pen(Color.FromArgb(205, 255, 255, 255), 1f);
+            var sheenRect = new Rectangle(easeBtnRect.X + 1, easeBtnRect.Y + 1, easeBtnRect.Width - 2, easeBtnRect.Height / 2);
+            using (var sp2 = RoundedRect(sheenRect, 3))
+            using (var sb2 = new LinearGradientBrush(sheenRect, Color.FromArgb(135, 255, 255, 255), Color.FromArgb(25, 255, 255, 255), LinearGradientMode.Vertical))
+                g.FillPath(sb2, sp2);
+
+            using var p = new Pen(Color.FromArgb(215, 255, 255, 255), 1f);
             g.DrawPath(p, ep);
-            g.DrawEllipse(Pens.White, easeBtnRect.X + 8, easeBtnRect.Y + 6, 14, 14);
+            float ecx = easeBtnRect.X + easeBtnRect.Width / 2f;
+            float ecy = easeBtnRect.Y + easeBtnRect.Height / 2f;
+            if (!TryDrawNativeIcon(g, "\uE776", ecx + 0.6f, ecy + 0.8f, 16f, Color.FromArgb(115, 0, 0, 0), preferFluent: false) ||
+                !TryDrawNativeIcon(g, "\uE776", ecx, ecy, 16f, Color.White, preferFluent: false))
+            {
+                DrawWin7EaseIcon(g, ecx, ecy);
+            }
         }
 
         // Bottom-right Aero red Shut down split button (reactive)
@@ -3821,23 +3833,105 @@ internal sealed class ConnectedClientWindow : Form
         using (var sb = new LinearGradientBrush(
             powerBtnRect,
             hoveredButton == 3 || flyout == ActiveFlyout.Power
-                ? Color.FromArgb(245, 248, 120, 102)
-                : Color.FromArgb(235, 232, 92, 78),
-            Color.FromArgb(235, 152, 26, 20),
+                ? Color.FromArgb(248, 246, 118, 98)
+                : Color.FromArgb(242, 226, 84, 70),
+            Color.FromArgb(245, 146, 20, 14),
             LinearGradientMode.Vertical))
         {
             g.FillPath(sb, sp);
-            using var p = new Pen(Color.FromArgb(215, 255, 255, 255), 1f);
+            var sheenRect = new Rectangle(powerBtnRect.X + 1, powerBtnRect.Y + 1, powerBtnRect.Width - 2, powerBtnRect.Height / 2);
+            using (var sp2 = RoundedRect(sheenRect, 3))
+            using (var sb2 = new LinearGradientBrush(sheenRect, Color.FromArgb(130, 255, 255, 255), Color.FromArgb(20, 255, 255, 255), LinearGradientMode.Vertical))
+                g.FillPath(sb2, sp2);
+
+            using var p = new Pen(Color.FromArgb(220, 255, 255, 255), 1f);
             g.DrawPath(p, sp);
-            DrawPowerGlyph(g, powerBtnRect.X + 16, powerBtnRect.Y + 13, 6f, Color.White);
-            g.DrawLine(p, powerBtnRect.X + 32, powerBtnRect.Y + 2, powerBtnRect.X + 32, powerBtnRect.Bottom - 2);
-            // Tiny dropdown arrow
-            g.FillPolygon(Brushes.White, [
-                new Point(powerBtnRect.X + 37, powerBtnRect.Y + 11),
-                new Point(powerBtnRect.X + 45, powerBtnRect.Y + 11),
-                new Point(powerBtnRect.X + 41, powerBtnRect.Y + 16)
-            ]);
+
+            float pcx = powerBtnRect.X + 16f;
+            float pcy = powerBtnRect.Y + powerBtnRect.Height / 2f;
+            if (!TryDrawNativeIcon(g, "\uE7E8", pcx + 0.6f, pcy + 0.8f, 14f, Color.FromArgb(115, 0, 0, 0), preferFluent: false) ||
+                !TryDrawNativeIcon(g, "\uE7E8", pcx, pcy, 14f, Color.White, preferFluent: false))
+            {
+                DrawPowerGlyph(g, pcx + 0.5f, pcy + 0.7f, 5.8f, Color.FromArgb(115, 0, 0, 0), 1.6f, roundedCap: true);
+                DrawPowerGlyph(g, pcx, pcy, 5.8f, Color.White, 1.6f, roundedCap: true);
+            }
+
+            using var divDark = new Pen(Color.FromArgb(120, 80, 10, 8), 1f);
+            using var divLight = new Pen(Color.FromArgb(145, 255, 255, 255), 1f);
+            g.DrawLine(divDark, powerBtnRect.X + 31, powerBtnRect.Y + 2, powerBtnRect.X + 31, powerBtnRect.Bottom - 2);
+            g.DrawLine(divLight, powerBtnRect.X + 32, powerBtnRect.Y + 2, powerBtnRect.X + 32, powerBtnRect.Bottom - 2);
+
+            g.FillPolygon(Brushes.White, new PointF[]
+            {
+                new(powerBtnRect.X + 37.5f, powerBtnRect.Y + 11.5f),
+                new(powerBtnRect.X + 44.5f, powerBtnRect.Y + 11.5f),
+                new(powerBtnRect.X + 41.0f, powerBtnRect.Y + 16.0f)
+            });
         }
+    }
+
+    private static readonly string? FluentIconFontName = DetectInstalledFont("Segoe Fluent Icons");
+    private static readonly string? Mdl2IconFontName = DetectInstalledFont("Segoe MDL2 Assets");
+
+    private static string? DetectInstalledFont(string familyName)
+    {
+        try
+        {
+            using var fonts = new InstalledFontCollection();
+            foreach (var fam in fonts.Families)
+            {
+                if (string.Equals(fam.Name, familyName, StringComparison.OrdinalIgnoreCase))
+                    return fam.Name;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static bool TryDrawNativeIcon(Graphics g, string glyph, float cx, float cy, float pixelSize, Color color, bool preferFluent)
+    {
+        string? family = preferFluent
+            ? (FluentIconFontName ?? Mdl2IconFontName)
+            : (Mdl2IconFontName ?? FluentIconFontName);
+
+        if (family is null)
+            return false;
+
+        var prevHint = g.TextRenderingHint;
+        try
+        {
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            using var font = new Font(family, pixelSize, FontStyle.Regular, GraphicsUnit.Pixel);
+            using var brush = new SolidBrush(color);
+            using var sf = (StringFormat)StringFormat.GenericTypographic.Clone();
+            sf.Alignment = StringAlignment.Center;
+            sf.LineAlignment = StringAlignment.Center;
+            sf.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
+            var box = new RectangleF(cx - pixelSize, cy - pixelSize, pixelSize * 2f, pixelSize * 2f);
+            g.DrawString(glyph, font, brush, box, sf);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            g.TextRenderingHint = prevHint;
+        }
+    }
+
+    private static void DrawWin7EaseIcon(Graphics g, float cx, float cy)
+    {
+        using var shadow = new Pen(Color.FromArgb(105, 0, 0, 0), 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        using var pen = new Pen(Color.White, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        float r = 6.2f;
+        g.DrawArc(shadow, cx - r + 0.5f, cy - r + 0.8f, r * 2f, r * 2f, 200, 130);
+        g.DrawArc(shadow, cx - r + 0.5f, cy - r + 0.8f, r * 2f, r * 2f, 20, 130);
+        g.DrawArc(pen, cx - r, cy - r, r * 2f, r * 2f, 200, 130);
+        g.DrawArc(pen, cx - r, cy - r, r * 2f, r * 2f, 20, 130);
+        using var dot = new SolidBrush(Color.White);
+        g.FillEllipse(dot, cx - 1.6f, cy - 1.6f, 3.2f, 3.2f);
     }
 
     private void DrawModernBottomRightIcons(Graphics g, bool isWin11)
@@ -3846,42 +3940,52 @@ internal sealed class ConnectedClientWindow : Form
         DrawIconHoverBg(g, easeBtnRect, hoveredButton == 2 || flyout == ActiveFlyout.EaseOfAccess, isWin11);
         DrawIconHoverBg(g, powerBtnRect, hoveredButton == 3 || flyout == ActiveFlyout.Power, isWin11);
 
-        using var pen = new Pen(Color.FromArgb(240, 255, 255, 255), isWin11 ? 1.5f : 1.7f);
+        Color iconColor = Color.FromArgb(245, 255, 255, 255);
+        Color shadowColor = Color.FromArgb(95, 0, 0, 0);
+        float pxSize = 20f;
 
-        // Network icon (globe for Win10, Wi-Fi arcs for Win11)
+        // 1. Network icon (real Windows 11 Wi-Fi \uE701 / Windows 10 Ethernet \uE839 / Airplane \uE709)
         float nx = netBtnRect.X + netBtnRect.Width / 2f;
         float ny = netBtnRect.Y + netBtnRect.Height / 2f;
-        if (isWin11)
+        string netGlyph = airplaneMode ? "\uE709" : (isWin11 ? "\uE701" : "\uE839");
+        if (!TryDrawNativeIcon(g, netGlyph, nx + 0.8f, ny + 1.0f, pxSize, shadowColor, isWin11) ||
+            !TryDrawNativeIcon(g, netGlyph, nx, ny, pxSize, iconColor, isWin11))
         {
-            g.DrawArc(pen, nx - 10, ny - 6, 20, 20, 225, 90);
-            g.DrawArc(pen, nx - 6.5f, ny - 2, 13, 13, 225, 90);
-            using var dot = new SolidBrush(Color.White);
-            g.FillEllipse(dot, nx - 1.5f, ny + 4, 3, 3);
-        }
-        else
-        {
-            g.DrawEllipse(pen, nx - 9, ny - 9, 18, 18);
-            g.DrawEllipse(pen, nx - 4.5f, ny - 9, 9, 18);
-            g.DrawLine(pen, nx - 9, ny, nx + 9, ny);
-        }
-
-        if (airplaneMode)
-        {
-            using var slash = new Pen(Color.FromArgb(235, 248, 113, 113), 2f);
-            g.DrawLine(slash, nx - 8, ny - 8, nx + 8, ny + 8);
+            using var pen = new Pen(iconColor, 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            if (airplaneMode)
+                DrawAirplaneIcon(g, pen, nx, ny);
+            else
+            {
+                g.DrawEllipse(pen, nx - 8f, ny - 8f, 16f, 16f);
+                g.DrawEllipse(pen, nx - 4f, ny - 8f, 8f, 16f);
+                g.DrawLine(pen, nx - 8f, ny, nx + 8f, ny);
+            }
         }
 
-        // Ease of Access / Accessibility icon
+        // 2. Ease of Access / Accessibility icon (real Windows \uE776)
         float ex = easeBtnRect.X + easeBtnRect.Width / 2f;
         float ey = easeBtnRect.Y + easeBtnRect.Height / 2f;
-        g.DrawArc(pen, ex - 9, ey - 9, 18, 18, 35, 290);
-        g.DrawLine(pen, ex, ey - 5, ex, ey);
-        g.DrawLine(pen, ex, ey, ex + 4, ey + 2);
+        if (!TryDrawNativeIcon(g, "\uE776", ex + 0.8f, ey + 1.0f, pxSize, shadowColor, isWin11) ||
+            !TryDrawNativeIcon(g, "\uE776", ex, ey, pxSize, iconColor, isWin11))
+        {
+            using var pen = new Pen(iconColor, 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawEllipse(pen, ex - 8.5f, ey - 8.5f, 17f, 17f);
+            using var headBrush = new SolidBrush(iconColor);
+            g.FillEllipse(headBrush, ex - 1.5f, ey - 5.8f, 3.0f, 3.0f);
+            g.DrawLine(pen, ex - 4.4f, ey - 1.4f, ex + 4.4f, ey - 1.4f);
+            g.DrawLine(pen, ex, ey - 1.4f, ex, ey + 2.2f);
+            g.DrawLine(pen, ex, ey + 2.2f, ex - 2.6f, ey + 5.6f);
+            g.DrawLine(pen, ex, ey + 2.2f, ex + 2.6f, ey + 5.6f);
+        }
 
-        // Power icon
+        // 3. Power icon (real Windows \uE7E8)
         float px = powerBtnRect.X + powerBtnRect.Width / 2f;
         float py = powerBtnRect.Y + powerBtnRect.Height / 2f;
-        DrawPowerGlyph(g, px, py, 8.5f, Color.White);
+        if (!TryDrawNativeIcon(g, "\uE7E8", px + 0.8f, py + 1.0f, pxSize, shadowColor, isWin11) ||
+            !TryDrawNativeIcon(g, "\uE7E8", px, py, pxSize, iconColor, isWin11))
+        {
+            DrawPowerGlyph(g, px, py, 7.8f, iconColor, 1.55f, roundedCap: isWin11);
+        }
     }
 
     private static void DrawIconHoverBg(Graphics g, Rectangle rect, bool active, bool rounded)
@@ -3906,41 +4010,57 @@ internal sealed class ConnectedClientWindow : Form
         if (flyoutRect.IsEmpty)
             return;
 
-        int radius = winVersion == "Windows 11" ? 8 : (winVersion == "Windows 7" ? 5 : 2);
+        bool isWin7 = winVersion == "Windows 7";
+        bool isWin11 = winVersion == "Windows 11";
+        int radius = isWin11 ? 8 : (isWin7 ? 3 : 0);
 
-        // Soft drop shadow behind flyout card
         var shadowRect = new Rectangle(flyoutRect.X + 2, flyoutRect.Y + 4, flyoutRect.Width, flyoutRect.Height);
         using (var sp = RoundedRect(shadowRect, radius))
-        using (var sb = new SolidBrush(Color.FromArgb(95, 0, 0, 0)))
+        using (var sb = new SolidBrush(Color.FromArgb(isWin7 ? 75 : 100, 0, 0, 0)))
             g.FillPath(sb, sp);
 
         using var path = RoundedRect(flyoutRect, radius);
-        using (var bg = new SolidBrush(Color.FromArgb(242, 30, 32, 36)))
+        using (var bg = new SolidBrush(isWin7
+            ? Color.FromArgb(250, 245, 246, 248)
+            : (isWin11 ? Color.FromArgb(244, 34, 37, 42) : Color.FromArgb(244, 28, 30, 34))))
             g.FillPath(bg, path);
-        using (var border = new Pen(Color.FromArgb(95, 255, 255, 255), 1f))
+
+        using (var border = new Pen(isWin7
+            ? Color.FromArgb(255, 148, 152, 158)
+            : Color.FromArgb(isWin11 ? 72 : 55, 255, 255, 255), 1f))
             g.DrawPath(border, path);
+
+        if (isWin7)
+        {
+            using var gutter = new Pen(Color.FromArgb(255, 224, 226, 230), 1f);
+            g.DrawLine(gutter, flyoutRect.X + 34, flyoutRect.Y + 4, flyoutRect.X + 34, flyoutRect.Bottom - 4);
+        }
+
+        Color textColor = isWin7 ? Color.FromArgb(24, 28, 34) : Color.White;
+        Color subTextColor = isWin7 ? Color.FromArgb(88, 96, 108) : Color.FromArgb(180, 206, 224);
 
         if (flyout == ActiveFlyout.Network)
         {
             using var titleFont = new Font("Segoe UI Semibold", 9.5F);
             using var subFont = new Font("Segoe UI", 8.5F);
-            using var white = new SolidBrush(Color.White);
-            using var muted = new SolidBrush(Color.FromArgb(180, 206, 224));
+            using var fg = new SolidBrush(textColor);
+            using var muted = new SolidBrush(subTextColor);
 
-            DrawFlyoutIcon(g, airplaneMode ? "airplane" : "network", flyoutRect.X + 22, flyoutRect.Y + 26);
+            DrawFlyoutIcon(g, airplaneMode ? "airplane" : "network", flyoutRect.X + 21, flyoutRect.Y + 26, winVersion);
 
             g.DrawString(
                 airplaneMode ? "No internet connection" : "Ethernet0  •  Connected",
-                titleFont, white, flyoutRect.X + 40, flyoutRect.Y + 12);
+                titleFont, fg, flyoutRect.X + 40, flyoutRect.Y + 12);
             g.DrawString(
                 $"IPv4: {device.IP}  •  Secured",
                 subFont, muted, flyoutRect.X + 40, flyoutRect.Y + 32);
 
-            using var sep = new Pen(Color.FromArgb(45, 255, 255, 255), 1f);
+            using var sep = new Pen(isWin7 ? Color.FromArgb(215, 218, 222) : Color.FromArgb(45, 255, 255, 255), 1f);
             g.DrawLine(sep, flyoutRect.X + 10, flyoutRect.Y + 58, flyoutRect.Right - 10, flyoutRect.Y + 58);
         }
 
         using var itemFont = new Font("Segoe UI", 9.5F, FontStyle.Regular);
+        using var itemBrush = new SolidBrush(textColor);
         using var sf = new StringFormat { LineAlignment = StringAlignment.Center };
 
         for (int i = 0; i < flyoutItems.Count; i++)
@@ -3948,14 +4068,22 @@ internal sealed class ConnectedClientWindow : Form
             var item = flyoutItems[i];
             if (hoveredFlyoutIndex == i)
             {
-                using var hov = new SolidBrush(Color.FromArgb(55, 255, 255, 255));
-                using var ip = RoundedRect(item.Bounds, Math.Max(2, radius - 2));
+                int hovRadius = isWin11 ? 5 : (isWin7 ? 2 : 0);
+                using var ip = RoundedRect(item.Bounds, hovRadius);
+                using var hov = new SolidBrush(isWin7
+                    ? Color.FromArgb(255, 214, 235, 255)
+                    : Color.FromArgb(52, 255, 255, 255));
                 g.FillPath(hov, ip);
+                if (isWin7)
+                {
+                    using var hb = new Pen(Color.FromArgb(255, 125, 162, 206), 1f);
+                    g.DrawPath(hb, ip);
+                }
             }
 
-            float iconCx = item.Bounds.X + 18;
+            float iconCx = item.Bounds.X + 16;
             float iconCy = item.Bounds.Y + item.Bounds.Height / 2f;
-            DrawFlyoutIcon(g, item.IconKind, iconCx, iconCy);
+            DrawFlyoutIcon(g, item.IconKind, iconCx, iconCy, winVersion);
 
             int rightReserve = item.ToggleState.HasValue ? 46 : 8;
             var textRect = new Rectangle(
@@ -3963,22 +4091,24 @@ internal sealed class ConnectedClientWindow : Form
                 item.Bounds.Y,
                 item.Bounds.Width - 36 - rightReserve,
                 item.Bounds.Height);
-            g.DrawString(item.Label, itemFont, Brushes.White, textRect, sf);
+            g.DrawString(item.Label, itemFont, itemBrush, textRect, sf);
 
             if (item.ToggleState.HasValue)
             {
-                DrawMiniToggle(g, item.Bounds.Right - 40, item.Bounds.Y + (item.Bounds.Height - 16) / 2, 32, 16, item.ToggleState.Value);
+                DrawMiniToggle(g, item.Bounds.Right - 40, item.Bounds.Y + (item.Bounds.Height - 16) / 2, 32, 16, item.ToggleState.Value, isWin7);
             }
         }
     }
 
-    private static void DrawMiniToggle(Graphics g, int x, int y, int w, int h, bool on)
+    private static void DrawMiniToggle(Graphics g, int x, int y, int w, int h, bool on, bool lightTheme = false)
     {
         var rect = new Rectangle(x, y, w, h);
         using var pill = RoundedRect(rect, h / 2);
-        using (var bg = new SolidBrush(on ? Color.FromArgb(0, 120, 215) : Color.FromArgb(88, 94, 104)))
+        using (var bg = new SolidBrush(on
+            ? Color.FromArgb(0, 120, 215)
+            : (lightTheme ? Color.FromArgb(182, 188, 196) : Color.FromArgb(88, 94, 104))))
             g.FillPath(bg, pill);
-        using (var border = new Pen(Color.FromArgb(140, 255, 255, 255), 1f))
+        using (var border = new Pen(lightTheme ? Color.FromArgb(140, 90, 98, 108) : Color.FromArgb(140, 255, 255, 255), 1f))
             g.DrawPath(border, pill);
 
         int knob = h - 4;
@@ -3987,81 +4117,97 @@ internal sealed class ConnectedClientWindow : Form
         g.FillEllipse(kb, kx, y + 2, knob, knob);
     }
 
-    private static void DrawFlyoutIcon(Graphics g, string kind, float cx, float cy)
+    private static void DrawAirplaneIcon(Graphics g, Pen pen, float cx, float cy)
     {
-        using var pen = new Pen(Color.FromArgb(240, 255, 255, 255), 1.6f)
+        g.DrawLine(pen, cx - 7f, cy, cx + 7f, cy);
+        g.DrawLine(pen, cx - 1f, cy - 6.2f, cx + 2.2f, cy);
+        g.DrawLine(pen, cx - 1f, cy + 6.2f, cx + 2.2f, cy);
+        g.DrawLine(pen, cx - 6.2f, cy - 3.0f, cx - 4.0f, cy);
+        g.DrawLine(pen, cx - 6.2f, cy + 3.0f, cx - 4.0f, cy);
+    }
+
+    private static void DrawFlyoutIcon(Graphics g, string kind, float cx, float cy, string osVersion)
+    {
+        bool isWin7 = osVersion == "Windows 7";
+        bool isWin11 = osVersion == "Windows 11";
+        Color baseColor = isWin7 ? Color.FromArgb(44, 58, 76) : Color.FromArgb(245, 255, 255, 255);
+
+        Color iconColor = kind switch
+        {
+            "sleep" when isWin7 => Color.FromArgb(206, 134, 16),
+            "shutdown" when isWin7 => Color.FromArgb(200, 38, 30),
+            "restart" when isWin7 => Color.FromArgb(36, 134, 58),
+            _ => baseColor
+        };
+
+        string glyph = kind switch
+        {
+            "sleep" => "\uE708",      // QuietHours (official Windows Sleep moon)
+            "shutdown" => "\uE7E8",   // PowerButton (official Windows Shut down)
+            "restart" => "\uE777",    // UpdateRestore (official Windows Restart)
+            "contrast" => "\uE7A1",   // Contrast
+            "largetext" => "\uE8E8",  // FontIncrease
+            "airplane" => "\uE709",   // Airplane
+            _ => isWin11 ? "\uE701" : "\uE839" // Wifi (Win11) / Ethernet (Win10)
+        };
+
+        // 16px is Microsoft's recommended crisp pixel size for Segoe Fluent Icons & Segoe MDL2 Assets
+        if (TryDrawNativeIcon(g, glyph, cx, cy, 16f, iconColor, preferFluent: isWin11))
+            return;
+
+        // Clean vector fallback only if neither Segoe Fluent Icons nor Segoe MDL2 Assets is installed
+        float stroke = isWin11 ? 1.55f : (isWin7 ? 1.65f : 1.45f);
+        using var pen = new Pen(iconColor, stroke)
         {
             StartCap = LineCap.Round,
-            EndCap = LineCap.Round
+            EndCap = LineCap.Round,
+            LineJoin = LineJoin.Round
         };
 
         switch (kind)
         {
             case "sleep":
             {
-                // Crisp crescent moon
                 using var moon = new GraphicsPath();
-                moon.AddArc(cx - 7, cy - 7, 14, 14, 40, 250);
-                moon.AddArc(cx - 3, cy - 8, 12, 12, 260, -195);
+                moon.AddArc(cx - 6.4f, cy - 6.4f, 12.8f, 12.8f, 20, 250);
+                moon.AddBezier(cx, cy - 6.4f, cx - 2.2f, cy - 1.0f, cx + 0.6f, cy + 2.8f, cx + 6.0f, cy + 2.2f);
                 moon.CloseFigure();
                 g.DrawPath(pen, moon);
                 break;
             }
-
             case "shutdown":
-            {
-                DrawPowerGlyph(g, cx, cy, 6.8f, Color.White);
+                DrawPowerGlyph(g, cx, cy, 6.3f, iconColor, stroke, roundedCap: true);
                 break;
-            }
-
             case "restart":
             {
-                // Crisp circular restart arrow
-                g.DrawArc(pen, cx - 6.8f, cy - 6.8f, 13.6f, 13.6f, -55, 295);
-                g.DrawLines(pen, [
-                    new PointF(cx + 2.2f, cy - 8.2f),
-                    new PointF(cx + 5.6f, cy - 5.2f),
-                    new PointF(cx + 1.8f, cy - 3.0f)
-                ]);
+                float r = 6.2f;
+                g.DrawArc(pen, cx - r, cy - r, r * 2f, r * 2f, -30, 300);
+                float tipX = cx + 0.8f;
+                float tipY = cy - r;
+                g.DrawLines(pen, new PointF[] { new(tipX - 3.0f, tipY - 2.6f), new(tipX, tipY), new(tipX - 3.0f, tipY + 2.6f) });
                 break;
             }
-
             case "contrast":
-            {
-                g.DrawEllipse(pen, cx - 6.8f, cy - 6.8f, 13.6f, 13.6f);
-                using var br = new SolidBrush(Color.FromArgb(230, 255, 255, 255));
-                g.FillPie(br, cx - 6.8f, cy - 6.8f, 13.6f, 13.6f, -90, 180);
+                g.DrawEllipse(pen, cx - 6.4f, cy - 6.4f, 12.8f, 12.8f);
+                using (var br = new SolidBrush(iconColor))
+                    g.FillPie(br, cx - 6.4f, cy - 6.4f, 12.8f, 12.8f, -90, 180);
                 break;
-            }
-
             case "largetext":
-            {
-                using var f = new Font("Segoe UI Semibold", 9F);
-                g.DrawString("A+", f, Brushes.White, cx - 8.5f, cy - 7.5f);
+                using (var f = new Font("Segoe UI Semibold", 8.8F))
+                using (var br = new SolidBrush(iconColor))
+                    g.DrawString("A+", f, br, cx - 8.2f, cy - 7.2f);
                 break;
-            }
-
             case "airplane":
-            {
-                // Clean minimalist airplane silhouette
-                g.DrawLine(pen, cx - 7, cy, cx + 7, cy);
-                g.DrawLine(pen, cx - 1, cy - 6, cx + 2, cy);
-                g.DrawLine(pen, cx - 1, cy + 6, cx + 2, cy);
-                g.DrawLine(pen, cx - 6, cy - 3, cx - 4, cy);
-                g.DrawLine(pen, cx - 6, cy + 3, cx - 4, cy);
+                DrawAirplaneIcon(g, pen, cx, cy);
                 break;
-            }
-
             default:
-            {
-                // Network globe icon
-                g.DrawEllipse(pen, cx - 7, cy - 7, 14, 14);
-                g.DrawEllipse(pen, cx - 3.5f, cy - 7, 7, 14);
-                g.DrawLine(pen, cx - 7, cy, cx + 7, cy);
+                g.DrawEllipse(pen, cx - 6.5f, cy - 6.5f, 13f, 13f);
+                g.DrawEllipse(pen, cx - 3.2f, cy - 6.5f, 6.4f, 13f);
+                g.DrawLine(pen, cx - 6.5f, cy, cx + 6.5f, cy);
                 break;
-            }
         }
     }
+
     private static void DrawUserAvatarCircle(Graphics g, int x, int y, int size, Color fill)
     {
         using (var bg = new SolidBrush(fill))
@@ -4092,22 +4238,40 @@ internal sealed class ConnectedClientWindow : Form
     {
         float cx = rect.X + rect.Width / 2f;
         float cy = rect.Y + rect.Height / 2f;
-        using var pen = new Pen(color, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        g.DrawLine(pen, cx - 6, cy, cx + 5, cy);
-        g.DrawLines(pen, [new PointF(cx + 1, cy - 4), new PointF(cx + 6, cy), new PointF(cx + 1, cy + 4)]);
+        if (TryDrawNativeIcon(g, "\uE72A", cx, cy, 16f, color, preferFluent: true))
+            return;
+
+        using var pen = new Pen(color, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        g.DrawLine(pen, cx - 6f, cy, cx + 5f, cy);
+        g.DrawLines(pen, new PointF[] { new(cx + 1f, cy - 4f), new(cx + 6f, cy), new(cx + 1f, cy + 4f) });
     }
 
-    private static void DrawPowerGlyph(Graphics g, float cx, float cy, float r, Color color)
+    private static void DrawPowerGlyph(Graphics g, float cx, float cy, float r, Color color, float strokeWidth = 1.6f, bool roundedCap = true)
     {
-        using var pen = new Pen(color, 1.7f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        using var pen = new Pen(color, strokeWidth)
+        {
+            StartCap = roundedCap ? LineCap.Round : LineCap.Flat,
+            EndCap = roundedCap ? LineCap.Round : LineCap.Flat
+        };
         g.DrawArc(pen, cx - r, cy - r, r * 2f, r * 2f, -55, 290);
-        g.DrawLine(pen, cx, cy - r - 1.5f, cx, cy);
+        g.DrawLine(pen, cx, cy - r - 1.2f, cx, cy - 0.6f);
     }
 
     private static GraphicsPath RoundedRect(Rectangle rect, int radius)
     {
-        int d = radius * 2;
         var path = new GraphicsPath();
+        if (rect.Width <= 0 || rect.Height <= 0)
+            return path;
+
+        int maxR = Math.Min(rect.Width, rect.Height) / 2;
+        int r = Math.Min(radius, maxR);
+        if (r <= 0)
+        {
+            path.AddRectangle(rect);
+            return path;
+        }
+
+        int d = r * 2;
         path.AddArc(rect.X, rect.Y, d, d, 180, 90);
         path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
         path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
