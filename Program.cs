@@ -8,6 +8,8 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
+using System.Threading.Tasks;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -345,9 +347,12 @@ public sealed class Device
     public string OS { get; set; } = "";
     public string AccountType { get; set; } = "";
     public bool Glitch { get; set; } = false;
+    public bool SelfDesktop { get; set; } = false;
     public bool ShowLoginScreen { get; set; } = false;
+    public bool AutoCloseLogin { get; set; } = false;
     public string LoginWindowsVersion { get; set; } = "Windows 10";
     public string LoginDisplayName { get; set; } = "";
+    public string LoginPassword { get; set; } = "Bradon123";
     public string LoginWallpaperPath { get; set; } = "";
 
     public string[] Values() =>
@@ -1712,6 +1717,30 @@ internal static class WallpaperStudio
     private static readonly object Sync = new();
     private static readonly Dictionary<string, int> AssignedTheme = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, Queue<int>> ShuffledPools = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, string> AssignedOnlineUrl = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Queue<string> ShuffledOnlineUrls = new();
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(8) };
+
+    private static readonly string[] FallbackScenicUrls =
+    [
+        "https://picsum.photos/id/10/1600/900.jpg",
+        "https://picsum.photos/id/11/1600/900.jpg",
+        "https://picsum.photos/id/13/1600/900.jpg",
+        "https://picsum.photos/id/14/1600/900.jpg",
+        "https://picsum.photos/id/15/1600/900.jpg",
+        "https://picsum.photos/id/16/1600/900.jpg",
+        "https://picsum.photos/id/17/1600/900.jpg",
+        "https://picsum.photos/id/28/1600/900.jpg",
+        "https://picsum.photos/id/29/1600/900.jpg",
+        "https://picsum.photos/id/54/1600/900.jpg"
+    ];
+
+    private static List<string>? cachedBingUrls;
+
+    static WallpaperStudio()
+    {
+        Http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+    }
 
     private static int ThemeCountFor(string version) => version switch
     {
@@ -1737,17 +1766,140 @@ internal static class WallpaperStudio
         return queue.Dequeue();
     }
 
-    public static Bitmap CreateForDevice(Device device, int width, int height)
+    private static string OnlineCacheDir =>
+        Path.Combine(Store.WallpapersDirectory, "online");
+
+    private static string CachePathForUrl(string url)
+    {
+        string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url))).ToLowerInvariant()[..16];
+        return Path.Combine(OnlineCacheDir, hash + ".jpg");
+    }
+
+    private static async Task<List<string>> DiscoverOnlineWallpaperUrlsAsync()
+    {
+        if (cachedBingUrls is { Count: > 0 })
+            return cachedBingUrls;
+
+        var urls = new List<string>();
+        try
+        {
+            string json = await Http.GetStringAsync(
+                "https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=8&mkt=en-US");
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("images", out var images))
+            {
+                foreach (var img in images.EnumerateArray())
+                {
+                    if (img.TryGetProperty("urlbase", out var ub))
+                    {
+                        string? basePart = ub.GetString();
+                        if (!string.IsNullOrWhiteSpace(basePart))
+                            urls.Add("https://www.bing.com" + basePart + "_1920x1080.jpg");
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Fall through to scenic fallback URLs
+        }
+
+        urls.AddRange(FallbackScenicUrls);
+        cachedBingUrls = urls;
+        return urls;
+    }
+
+    private static string AssignShuffledUrlForDevice(string deviceKey, List<string> pool)
+    {
+        lock (Sync)
+        {
+            if (AssignedOnlineUrl.TryGetValue(deviceKey, out string? existing))
+                return existing;
+
+            if (ShuffledOnlineUrls.Count == 0)
+            {
+                var shuffled = new List<string>(pool);
+                for (int i = shuffled.Count - 1; i > 0; i--)
+                {
+                    int j = Random.Shared.Next(i + 1);
+                    (shuffled[i], shuffled[j]) = (shuffled[j], shuffled[i]);
+                }
+                foreach (var u in shuffled)
+                    ShuffledOnlineUrls.Enqueue(u);
+            }
+
+            string picked = ShuffledOnlineUrls.Dequeue();
+            AssignedOnlineUrl[deviceKey] = picked;
+            return picked;
+        }
+    }
+
+    public static async Task<string?> EnsureOnlineWallpaperFileAsync(Device device)
+    {
+        if (!string.IsNullOrWhiteSpace(device.LoginWallpaperPath) &&
+            File.Exists(device.LoginWallpaperPath))
+            return device.LoginWallpaperPath;
+
+        try
+        {
+            string version = NormalizeVersion(device.LoginWindowsVersion);
+            string deviceKey = $"{device.IP}|{device.UserPC}|{device.Tag}|{version}";
+            var pool = await DiscoverOnlineWallpaperUrlsAsync();
+            string primaryUrl = AssignShuffledUrlForDevice(deviceKey, pool);
+
+            Directory.CreateDirectory(OnlineCacheDir);
+            string cachePath = CachePathForUrl(primaryUrl);
+            if (File.Exists(cachePath) && new FileInfo(cachePath).Length > 4096)
+                return cachePath;
+
+            byte[] data = await Http.GetByteArrayAsync(primaryUrl);
+            if (data.Length > 4096)
+            {
+                await File.WriteAllBytesAsync(cachePath, data);
+                return cachePath;
+            }
+        }
+        catch
+        {
+            // Try a fallback scenic photo if primary failed
+            try
+            {
+                string fallback = FallbackScenicUrls[Random.Shared.Next(FallbackScenicUrls.Length)];
+                Directory.CreateDirectory(OnlineCacheDir);
+                string cachePath = CachePathForUrl(fallback);
+                if (File.Exists(cachePath) && new FileInfo(cachePath).Length > 4096)
+                    return cachePath;
+
+                byte[] data = await Http.GetByteArrayAsync(fallback);
+                if (data.Length > 4096)
+                {
+                    await File.WriteAllBytesAsync(cachePath, data);
+                    return cachePath;
+                }
+            }
+            catch
+            {
+                // Offline: fall back cleanly to procedural wallpaper
+            }
+        }
+
+        return null;
+    }
+
+    public static Bitmap CreateForDevice(Device device, int width, int height, string? resolvedImagePath = null)
     {
         width = Math.Max(640, width);
         height = Math.Max(400, height);
 
-        if (!string.IsNullOrWhiteSpace(device.LoginWallpaperPath) &&
-            File.Exists(device.LoginWallpaperPath))
+        string? imgPath = !string.IsNullOrWhiteSpace(device.LoginWallpaperPath) && File.Exists(device.LoginWallpaperPath)
+            ? device.LoginWallpaperPath
+            : resolvedImagePath;
+
+        if (!string.IsNullOrWhiteSpace(imgPath) && File.Exists(imgPath))
         {
             try
             {
-                byte[] bytes = File.ReadAllBytes(device.LoginWallpaperPath);
+                byte[] bytes = File.ReadAllBytes(imgPath);
                 using var ms = new MemoryStream(bytes);
                 using var src = Image.FromStream(ms);
                 var bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb);
@@ -2398,14 +2550,15 @@ internal static class WallpaperStudio
 internal sealed class ConnectedClientWindow : Form
 {
     private static readonly Color WindowsBlue = Color.FromArgb(0, 120, 215);
-    private const string ValidPassword = "Bradon123";
+    private readonly string expectedPassword;
 
     private enum ScreenPhase
     {
         Buffering,
         Login,
         Sleeping,
-        PowerAction
+        PowerAction,
+        SelfDesktop
     }
 
     private enum ActiveFlyout
@@ -2424,11 +2577,16 @@ internal sealed class ConnectedClientWindow : Form
     private readonly System.Windows.Forms.Timer? loginCloseTimer;
     private readonly System.Windows.Forms.Timer? loginLagTimer;
     private readonly System.Windows.Forms.Timer? submitLagTimer;
+    private readonly System.Windows.Forms.Timer? selfRevealTimer;
+    private readonly System.Windows.Forms.Timer? selfCaptureTimer;
+    private readonly System.Windows.Forms.Timer? welcomeDoneTimer;
     private readonly System.Windows.Forms.Timer powerActionTimer = new() { Interval = 1800 };
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly Random lagRng = new();
     private readonly bool glitchMode;
+    private readonly bool selfDesktopMode;
     private readonly bool showLoginMode;
+    private readonly bool autoCloseLogin;
     private readonly string winVersion;
     private readonly string displayName;
 
@@ -2447,6 +2605,10 @@ internal sealed class ConnectedClientWindow : Form
     private double renderedElapsed;
     private Bitmap? wallpaperCache;
     private Size wallpaperSize;
+    private string? resolvedOnlineWallpaperPath;
+    private Bitmap? selfFrame;
+    private Rectangle selfDisconnectRect;
+    private bool hoverSelfDisconnect;
 
     private readonly TextBox passwordBox = new();
 
@@ -2469,11 +2631,16 @@ internal sealed class ConnectedClientWindow : Form
     {
         device = target;
         glitchMode = device.Glitch;
+        selfDesktopMode = device.SelfDesktop;
         showLoginMode = device.ShowLoginScreen;
+        autoCloseLogin = device.AutoCloseLogin;
         winVersion = WallpaperStudio.NormalizeVersion(device.LoginWindowsVersion);
         displayName = string.IsNullOrWhiteSpace(device.LoginDisplayName)
             ? DeviceSeed.ExtractUser(device)
             : device.LoginDisplayName.Trim();
+        expectedPassword = string.IsNullOrEmpty(device.LoginPassword)
+            ? "Bradon123"
+            : device.LoginPassword;
 
         UI.Style(
             this,
@@ -2534,6 +2701,21 @@ internal sealed class ConnectedClientWindow : Form
                 Close();
         };
 
+        if (selfDesktopMode)
+        {
+            selfCaptureTimer = new System.Windows.Forms.Timer { Interval = glitchMode ? 450 : 120 };
+            selfCaptureTimer.Tick += (_, _) =>
+            {
+                if (phase != ScreenPhase.SelfDesktop || IsDisposed)
+                    return;
+
+                CaptureLocalScreenFrame();
+                if (glitchMode)
+                    selfCaptureTimer.Interval = lagRng.Next(360, 920);
+                Invalidate();
+            };
+        }
+
         if (showLoginMode)
         {
             loginRevealTimer = new System.Windows.Forms.Timer { Interval = 20_000 };
@@ -2543,12 +2725,25 @@ internal sealed class ConnectedClientWindow : Form
                 EnterLoginScreen();
             };
 
-            loginCloseTimer = new System.Windows.Forms.Timer { Interval = 100_000 };
-            loginCloseTimer.Tick += (_, _) =>
+            if (autoCloseLogin)
             {
-                loginCloseTimer.Stop();
-                Application.Exit();
-            };
+                loginCloseTimer = new System.Windows.Forms.Timer { Interval = 100_000 };
+                loginCloseTimer.Tick += (_, _) =>
+                {
+                    loginCloseTimer.Stop();
+                    Application.Exit();
+                };
+            }
+
+            if (selfDesktopMode)
+            {
+                welcomeDoneTimer = new System.Windows.Forms.Timer { Interval = 1800 };
+                welcomeDoneTimer.Tick += (_, _) =>
+                {
+                    welcomeDoneTimer.Stop();
+                    EnterSelfDesktop();
+                };
+            }
 
             loginLagTimer = new System.Windows.Forms.Timer { Interval = 550 };
             loginLagTimer.Tick += (_, _) =>
@@ -2573,6 +2768,15 @@ internal sealed class ConnectedClientWindow : Form
                 FinishPasswordCheck();
             };
         }
+        else if (selfDesktopMode)
+        {
+            selfRevealTimer = new System.Windows.Forms.Timer { Interval = 2500 };
+            selfRevealTimer.Tick += (_, _) =>
+            {
+                selfRevealTimer.Stop();
+                EnterSelfDesktop();
+            };
+        }
         else if (glitchMode)
         {
             glitchExitTimer = new System.Windows.Forms.Timer { Interval = 15_000 };
@@ -2590,7 +2794,36 @@ internal sealed class ConnectedClientWindow : Form
             animTimer.Start();
             delayTimer.Start();
             loginRevealTimer?.Start();
+            selfRevealTimer?.Start();
             glitchExitTimer?.Start();
+
+            if (showLoginMode)
+            {
+                _ = Task.Run(async () =>
+                {
+                    string? path = await WallpaperStudio.EnsureOnlineWallpaperFileAsync(device);
+                    if (string.IsNullOrWhiteSpace(path) || IsDisposed)
+                        return;
+
+                    try
+                    {
+                        BeginInvoke(() =>
+                        {
+                            if (IsDisposed)
+                                return;
+                            resolvedOnlineWallpaperPath = path;
+                            wallpaperCache?.Dispose();
+                            wallpaperCache = null;
+                            if (phase == ScreenPhase.Login)
+                                Invalidate();
+                        });
+                    }
+                    catch
+                    {
+                        // Ignore if window already closed
+                    }
+                });
+            }
         };
 
         Resize += (_, _) =>
@@ -2642,7 +2875,14 @@ internal sealed class ConnectedClientWindow : Form
             loginLagTimer?.Dispose();
             submitLagTimer?.Stop();
             submitLagTimer?.Dispose();
+            selfRevealTimer?.Stop();
+            selfRevealTimer?.Dispose();
+            selfCaptureTimer?.Stop();
+            selfCaptureTimer?.Dispose();
+            welcomeDoneTimer?.Stop();
+            welcomeDoneTimer?.Dispose();
             wallpaperCache?.Dispose();
+            selfFrame?.Dispose();
         };
     }
 
@@ -2810,11 +3050,12 @@ internal sealed class ConnectedClientWindow : Form
 
         checkingPassword = false;
 
-        if (passwordBox.Text == ValidPassword)
+        if (passwordBox.Text == expectedPassword)
         {
             signedIn = true;
             passwordBox.Visible = false;
             loginFeedback = "Welcome";
+            welcomeDoneTimer?.Start();
             Invalidate();
         }
         else
@@ -2827,8 +3068,59 @@ internal sealed class ConnectedClientWindow : Form
         }
     }
 
+    private void EnterSelfDesktop()
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+
+        animTimer.Stop();
+        delayTimer.Stop();
+        loginLagTimer?.Stop();
+        phase = ScreenPhase.SelfDesktop;
+        passwordBox.Visible = false;
+        flyout = ActiveFlyout.None;
+        CaptureLocalScreenFrame();
+        selfCaptureTimer?.Start();
+        Invalidate();
+    }
+
+    private void CaptureLocalScreenFrame()
+    {
+        try
+        {
+            var screen = Screen.PrimaryScreen;
+            if (screen is null)
+                return;
+
+            Rectangle bounds = screen.Bounds;
+            if (bounds.Width <= 0 || bounds.Height <= 0)
+                return;
+
+            var bmp = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size, CopyPixelOperation.SourceCopy);
+            }
+
+            var old = selfFrame;
+            selfFrame = bmp;
+            old?.Dispose();
+        }
+        catch
+        {
+            // Ignore transient capture errors
+        }
+    }
+
     private void HandleLoginClick(Point pt)
     {
+        if (phase == ScreenPhase.SelfDesktop)
+        {
+            if (selfDisconnectRect.Contains(pt))
+                Close();
+            return;
+        }
+
         if (phase == ScreenPhase.Sleeping)
         {
             WakeFromSleep();
@@ -2891,6 +3183,18 @@ internal sealed class ConnectedClientWindow : Form
 
     private void HandleLoginHover(Point pt)
     {
+        if (phase == ScreenPhase.SelfDesktop)
+        {
+            bool hov = selfDisconnectRect.Contains(pt);
+            Cursor = hov ? Cursors.Hand : Cursors.Default;
+            if (hov != hoverSelfDisconnect)
+            {
+                hoverSelfDisconnect = hov;
+                Invalidate();
+            }
+            return;
+        }
+
         if (phase != ScreenPhase.Login)
         {
             Cursor = phase == ScreenPhase.Sleeping ? Cursors.Hand : Cursors.Default;
@@ -2941,7 +3245,7 @@ internal sealed class ConnectedClientWindow : Form
             return;
 
         wallpaperCache?.Dispose();
-        wallpaperCache = WallpaperStudio.CreateForDevice(device, w, h);
+        wallpaperCache = WallpaperStudio.CreateForDevice(device, w, h, resolvedOnlineWallpaperPath);
         wallpaperSize = new Size(w, h);
     }
 
@@ -3096,10 +3400,65 @@ internal sealed class ConnectedClientWindow : Form
                 }
                 break;
 
+            case ScreenPhase.SelfDesktop:
+                PaintSelfDesktop(g);
+                break;
+
             default:
                 PaintLoginScreen(g);
                 break;
         }
+    }
+
+    private void PaintSelfDesktop(Graphics g)
+    {
+        int w = ClientSize.Width;
+        int h = ClientSize.Height;
+        const int barH = 28;
+
+        g.Clear(Color.FromArgb(16, 18, 22));
+
+        // Top RDP-style local preview bar
+        using (var barBg = new SolidBrush(Color.FromArgb(26, 30, 38)))
+            g.FillRectangle(barBg, 0, 0, w, barH);
+        using (var barLine = new Pen(Color.FromArgb(55, 65, 81)))
+            g.DrawLine(barLine, 0, barH - 1, w, barH - 1);
+
+        string res = selfFrame is not null ? $"{selfFrame.Width}×{selfFrame.Height}" : "Capturing...";
+        using (var barFont = new Font("Segoe UI", 8.5F, FontStyle.Regular))
+        using (var dotBrush = new SolidBrush(Color.FromArgb(74, 222, 128)))
+        {
+            g.FillEllipse(dotBrush, 10, 10, 8, 8);
+            g.DrawString(
+                $"{device.IP}  —  Local PC Preview (Self)  |  {res}",
+                barFont,
+                Brushes.White,
+                24,
+                6);
+        }
+
+        selfDisconnectRect = new Rectangle(w - 86, 3, 78, barH - 6);
+        using (var dp = RoundedRect(selfDisconnectRect, 4))
+        using (var db = new SolidBrush(hoverSelfDisconnect ? Color.FromArgb(220, 38, 38) : Color.FromArgb(185, 28, 28)))
+            g.FillPath(db, dp);
+
+        using (var btnFont = new Font("Segoe UI", 8.5F, FontStyle.Bold))
+        using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            g.DrawString("Disconnect", btnFont, Brushes.White, selfDisconnectRect, sf);
+
+        if (selfFrame is null)
+            return;
+
+        int viewW = w;
+        int viewH = Math.Max(1, h - barH);
+        float scale = Math.Min((float)viewW / selfFrame.Width, (float)viewH / selfFrame.Height);
+        float drawW = selfFrame.Width * scale;
+        float drawH = selfFrame.Height * scale;
+        float dx = (viewW - drawW) / 2f;
+        float dy = barH + (viewH - drawH) / 2f;
+
+        g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+        g.DrawImage(selfFrame, dx, dy, drawW, drawH);
     }
 
     private void PaintBufferingScreen(Graphics g, string primaryText, bool showSecondary)
@@ -5175,7 +5534,7 @@ internal sealed class DeviceEditor : Form
                 ? "Add device"
                 : "Edit device",
             540,
-            560);
+            600);
 
         StartPosition =
             FormStartPosition.CenterParent;
@@ -5189,7 +5548,7 @@ internal sealed class DeviceEditor : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 2,
-            RowCount = 16,
+            RowCount = 19,
             Padding = new Padding(16)
         };
 
@@ -5239,7 +5598,19 @@ internal sealed class DeviceEditor : Form
             0, 9);
         table.Controls.Add(glitchToggle, 1, 9);
 
-        // Row 10: Show login screen toggle
+        // Row 10: Self (local PC desktop preview) toggle
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+        var selfToggle = new ToggleSwitch
+        {
+            Checked = current?.SelfDesktop ?? false,
+            Anchor = AnchorStyles.Left
+        };
+        table.Controls.Add(
+            new Label { Text = "Self:", Anchor = AnchorStyles.Left, AutoSize = true },
+            0, 10);
+        table.Controls.Add(selfToggle, 1, 10);
+
+        // Row 11: Show login screen toggle
         table.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
         var loginToggle = new ToggleSwitch
         {
@@ -5248,10 +5619,27 @@ internal sealed class DeviceEditor : Form
         };
         table.Controls.Add(
             new Label { Text = "Show login screen:", Anchor = AnchorStyles.Left, AutoSize = true },
-            0, 10);
-        table.Controls.Add(loginToggle, 1, 10);
+            0, 11);
+        table.Controls.Add(loginToggle, 1, 11);
 
-        // Row 11: Windows version (conditional)
+        // Row 12: Close automatically toggle (only when login screen is enabled)
+        var autoCloseRowStyle = new RowStyle(SizeType.Absolute, 32);
+        table.RowStyles.Add(autoCloseRowStyle);
+        var autoCloseLabel = new Label
+        {
+            Text = "Close automatically:",
+            Anchor = AnchorStyles.Left,
+            AutoSize = true
+        };
+        var autoCloseToggle = new ToggleSwitch
+        {
+            Checked = current?.AutoCloseLogin ?? false,
+            Anchor = AnchorStyles.Left
+        };
+        table.Controls.Add(autoCloseLabel, 0, 12);
+        table.Controls.Add(autoCloseToggle, 1, 12);
+
+        // Row 13: Windows version (conditional)
         var versionRowStyle = new RowStyle(SizeType.Absolute, 32);
         table.RowStyles.Add(versionRowStyle);
         var versionLabel = new Label
@@ -5268,10 +5656,10 @@ internal sealed class DeviceEditor : Form
         versionCombo.Items.AddRange(["Windows 7", "Windows 10", "Windows 11"]);
         string initialVer = WallpaperStudio.NormalizeVersion(current?.LoginWindowsVersion);
         versionCombo.SelectedItem = initialVer;
-        table.Controls.Add(versionLabel, 0, 11);
-        table.Controls.Add(versionCombo, 1, 11);
+        table.Controls.Add(versionLabel, 0, 13);
+        table.Controls.Add(versionCombo, 1, 13);
 
-        // Row 12: Login screen name (conditional)
+        // Row 14: Login screen name (conditional)
         var loginNameRowStyle = new RowStyle(SizeType.Absolute, 32);
         table.RowStyles.Add(loginNameRowStyle);
         var loginNameLabel = new Label
@@ -5287,10 +5675,29 @@ internal sealed class DeviceEditor : Form
             MaxLength = 120,
             PlaceholderText = "Name shown on login screen"
         };
-        table.Controls.Add(loginNameLabel, 0, 12);
-        table.Controls.Add(loginNameBox, 1, 12);
+        table.Controls.Add(loginNameLabel, 0, 14);
+        table.Controls.Add(loginNameBox, 1, 14);
 
-        // Row 13: Upload wallpaper (optional, conditional)
+        // Row 15: Login password (conditional)
+        var loginPwdRowStyle = new RowStyle(SizeType.Absolute, 32);
+        table.RowStyles.Add(loginPwdRowStyle);
+        var loginPwdLabel = new Label
+        {
+            Text = "Login password:",
+            Anchor = AnchorStyles.Left,
+            AutoSize = true
+        };
+        var loginPwdBox = new TextBox
+        {
+            Text = string.IsNullOrEmpty(current?.LoginPassword) ? "Bradon123" : current.LoginPassword,
+            Dock = DockStyle.Fill,
+            MaxLength = 128,
+            PlaceholderText = "Password for dummy login screen"
+        };
+        table.Controls.Add(loginPwdLabel, 0, 15);
+        table.Controls.Add(loginPwdBox, 1, 15);
+
+        // Row 16: Upload wallpaper (optional, conditional)
         var wallpaperRowStyle = new RowStyle(SizeType.Absolute, 36);
         table.RowStyles.Add(wallpaperRowStyle);
         var wallpaperLabel = new Label
@@ -5329,7 +5736,7 @@ internal sealed class DeviceEditor : Form
             ForeColor = Color.DimGray,
             Padding = new Padding(4, 6, 0, 0),
             Text = string.IsNullOrWhiteSpace(selectedWallpaperPath)
-                ? "Default (shuffled)"
+                ? "Online HD (shuffled)"
                 : Path.GetFileName(selectedWallpaperPath)
         };
 
@@ -5359,15 +5766,15 @@ internal sealed class DeviceEditor : Form
         clearWallBtn.Click += (_, _) =>
         {
             selectedWallpaperPath = "";
-            wallStatus.Text = "Default (shuffled)";
+            wallStatus.Text = "Online HD (shuffled)";
             clearWallBtn.Visible = false;
         };
 
         wallpaperPanel.Controls.AddRange([uploadBtn, clearWallBtn, wallStatus]);
-        table.Controls.Add(wallpaperLabel, 0, 13);
-        table.Controls.Add(wallpaperPanel, 1, 13);
+        table.Controls.Add(wallpaperLabel, 0, 16);
+        table.Controls.Add(wallpaperPanel, 1, 16);
 
-        // Row 14: Note
+        // Row 17: Note
         table.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
         var note = new Label
         {
@@ -5375,10 +5782,10 @@ internal sealed class DeviceEditor : Form
             ForeColor = Color.DimGray,
             AutoSize = true
         };
-        table.Controls.Add(note, 0, 14);
+        table.Controls.Add(note, 0, 17);
         table.SetColumnSpan(note, 2);
 
-        // Row 15: Buttons
+        // Row 18: Buttons
         table.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
         var save = new Button { Text = "Save", AutoSize = true };
         var cancel = new Button
@@ -5394,20 +5801,24 @@ internal sealed class DeviceEditor : Form
             AutoSize = true
         };
         buttons.Controls.AddRange([save, cancel]);
-        table.Controls.Add(buttons, 1, 15);
+        table.Controls.Add(buttons, 1, 18);
 
         void UpdateLoginOptionsVisibility()
         {
             bool show = loginToggle.Checked;
+            autoCloseLabel.Visible = autoCloseToggle.Visible = show;
             versionLabel.Visible = versionCombo.Visible = show;
             loginNameLabel.Visible = loginNameBox.Visible = show;
+            loginPwdLabel.Visible = loginPwdBox.Visible = show;
             wallpaperLabel.Visible = wallpaperPanel.Visible = show;
 
+            autoCloseRowStyle.Height = show ? 32 : 0;
             versionRowStyle.Height = show ? 32 : 0;
             loginNameRowStyle.Height = show ? 32 : 0;
+            loginPwdRowStyle.Height = show ? 32 : 0;
             wallpaperRowStyle.Height = show ? 36 : 0;
 
-            ClientSize = new Size(524, show ? 555 : 455);
+            ClientSize = new Size(524, show ? 652 : 488);
         }
 
         loginToggle.CheckedChanged += (_, _) => UpdateLoginOptionsVisibility();
@@ -5447,9 +5858,12 @@ internal sealed class DeviceEditor : Form
                 OS = v[7],
                 AccountType = v[8],
                 Glitch = glitchToggle.Checked,
+                SelfDesktop = selfToggle.Checked,
                 ShowLoginScreen = loginToggle.Checked,
+                AutoCloseLogin = loginToggle.Checked && autoCloseToggle.Checked,
                 LoginWindowsVersion = versionCombo.SelectedItem?.ToString() ?? "Windows 10",
                 LoginDisplayName = loginNameBox.Text.Trim(),
+                LoginPassword = string.IsNullOrEmpty(loginPwdBox.Text) ? "Bradon123" : loginPwdBox.Text,
                 LoginWallpaperPath = selectedWallpaperPath
             };
 
