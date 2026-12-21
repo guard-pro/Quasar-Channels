@@ -1611,6 +1611,8 @@ internal sealed class ToggleSwitch : Control
 {
     private bool isChecked;
 
+    [System.ComponentModel.DesignerSerializationVisibility(
+        System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool Checked
     {
         get => isChecked;
