@@ -2400,6 +2400,22 @@ internal sealed class ConnectedClientWindow : Form
     private static readonly Color WindowsBlue = Color.FromArgb(0, 120, 215);
     private const string ValidPassword = "Bradon123";
 
+    private enum ScreenPhase
+    {
+        Buffering,
+        Login,
+        Sleeping,
+        PowerAction
+    }
+
+    private enum ActiveFlyout
+    {
+        None,
+        Network,
+        EaseOfAccess,
+        Power
+    }
+
     private readonly Device device;
     private readonly System.Windows.Forms.Timer animTimer = new();
     private readonly System.Windows.Forms.Timer delayTimer = new() { Interval = 300_000 };
@@ -2408,6 +2424,7 @@ internal sealed class ConnectedClientWindow : Form
     private readonly System.Windows.Forms.Timer? loginCloseTimer;
     private readonly System.Windows.Forms.Timer? loginLagTimer;
     private readonly System.Windows.Forms.Timer? submitLagTimer;
+    private readonly System.Windows.Forms.Timer powerActionTimer = new() { Interval = 1800 };
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly Random lagRng = new();
     private readonly bool glitchMode;
@@ -2415,17 +2432,33 @@ internal sealed class ConnectedClientWindow : Form
     private readonly string winVersion;
     private readonly string displayName;
 
+    private ScreenPhase phase = ScreenPhase.Buffering;
+    private ActiveFlyout flyout = ActiveFlyout.None;
+    private string powerActionText = "";
+    private bool powerActionRestart;
+
     private bool showDelayedText;
-    private bool inLoginScreen;
     private bool checkingPassword;
     private bool signedIn;
+    private bool highContrast;
+    private bool largeText;
+    private bool airplaneMode;
     private string loginFeedback = "";
     private double renderedElapsed;
     private Bitmap? wallpaperCache;
     private Size wallpaperSize;
 
     private readonly TextBox passwordBox = new();
+
+    // Hit-test rectangles for reactive login buttons
     private Rectangle submitRect;
+    private Rectangle netBtnRect;
+    private Rectangle easeBtnRect;
+    private Rectangle powerBtnRect;
+    private Rectangle flyoutRect;
+    private readonly List<(Rectangle Bounds, string Label, Action OnClick)> flyoutItems = new();
+    private int hoveredButton = -1; // 0=submit, 1=net, 2=ease, 3=power
+    private int hoveredFlyoutIndex = -1;
 
     private const int DotCount = 5;
     private const double CycleSeconds = 5.4;
@@ -2451,6 +2484,7 @@ internal sealed class ConnectedClientWindow : Form
         Icon = VisualAssets.ClientMonitorIcon;
         BackColor = WindowsBlue;
         ForeColor = Color.White;
+        KeyPreview = true;
 
         SetStyle(
             ControlStyles.AllPaintingInWmPaint |
@@ -2468,7 +2502,6 @@ internal sealed class ConnectedClientWindow : Form
         {
             if (laggyBuffering)
             {
-                // Very laggy, choppy spinner progression with frequent freezes
                 if (lagRng.Next(5) >= 2)
                     renderedElapsed = clock.Elapsed.TotalSeconds;
 
@@ -2487,6 +2520,18 @@ internal sealed class ConnectedClientWindow : Form
             delayTimer.Stop();
             showDelayedText = true;
             Invalidate();
+        };
+
+        powerActionTimer.Tick += (_, _) =>
+        {
+            powerActionTimer.Stop();
+            if (IsDisposed)
+                return;
+
+            if (powerActionRestart)
+                RestartWindowSession();
+            else
+                Close();
         };
 
         if (showLoginMode)
@@ -2508,10 +2553,7 @@ internal sealed class ConnectedClientWindow : Form
             loginLagTimer = new System.Windows.Forms.Timer { Interval = 550 };
             loginLagTimer.Tick += (_, _) =>
             {
-                if (!inLoginScreen)
-                    return;
-
-                if (checkingPassword || signedIn)
+                if (phase == ScreenPhase.PowerAction || checkingPassword || signedIn)
                 {
                     if (lagRng.Next(5) >= 2)
                         renderedElapsed = clock.Elapsed.TotalSeconds;
@@ -2563,19 +2605,24 @@ internal sealed class ConnectedClientWindow : Form
             Invalidate();
         };
 
-        MouseClick += (_, e) =>
+        KeyDown += (_, e) =>
         {
-            if (inLoginScreen && !checkingPassword && !signedIn && submitRect.Contains(e.Location))
-                BeginPasswordCheck();
+            if (phase == ScreenPhase.Sleeping)
+            {
+                WakeFromSleep();
+                e.Handled = true;
+            }
+            else if (phase == ScreenPhase.Login && e.KeyCode == Keys.Escape && flyout != ActiveFlyout.None)
+            {
+                flyout = ActiveFlyout.None;
+                RebuildFlyoutItems();
+                Invalidate();
+                e.Handled = true;
+            }
         };
 
-        MouseMove += (_, e) =>
-        {
-            if (inLoginScreen && !checkingPassword && !signedIn && submitRect.Contains(e.Location))
-                Cursor = Cursors.Hand;
-            else
-                Cursor = Cursors.Default;
-        };
+        MouseClick += (_, e) => HandleLoginClick(e.Location);
+        MouseMove += (_, e) => HandleLoginHover(e.Location);
 
         FormClosed += (_, _) =>
         {
@@ -2583,6 +2630,8 @@ internal sealed class ConnectedClientWindow : Form
             animTimer.Dispose();
             delayTimer.Stop();
             delayTimer.Dispose();
+            powerActionTimer.Stop();
+            powerActionTimer.Dispose();
             glitchExitTimer?.Stop();
             glitchExitTimer?.Dispose();
             loginRevealTimer?.Stop();
@@ -2652,22 +2701,96 @@ internal sealed class ConnectedClientWindow : Form
 
         animTimer.Stop();
         delayTimer.Stop();
-        inLoginScreen = true;
+        phase = ScreenPhase.Login;
+        flyout = ActiveFlyout.None;
         EnsureWallpaper();
         LayoutLoginControls();
+        passwordBox.Text = "";
         passwordBox.Visible = true;
         passwordBox.Enabled = true;
         passwordBox.Focus();
         loginLagTimer?.Start();
+        loginCloseTimer?.Stop();
         loginCloseTimer?.Start();
+        Invalidate();
+    }
+
+    private void RestartWindowSession()
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+
+        phase = ScreenPhase.Buffering;
+        flyout = ActiveFlyout.None;
+        checkingPassword = false;
+        signedIn = false;
+        showDelayedText = false;
+        loginFeedback = "";
+        passwordBox.Visible = false;
+        passwordBox.Clear();
+        hoveredButton = -1;
+        hoveredFlyoutIndex = -1;
+        RebuildFlyoutItems();
+
+        loginCloseTimer?.Stop();
+        loginLagTimer?.Stop();
+        submitLagTimer?.Stop();
+        delayTimer.Stop();
+        delayTimer.Start();
+        animTimer.Start();
+        loginRevealTimer?.Stop();
+        loginRevealTimer?.Start();
+        Invalidate();
+    }
+
+    private void StartPowerTransition(string text, bool isRestart)
+    {
+        flyout = ActiveFlyout.None;
+        RebuildFlyoutItems();
+        powerActionText = text;
+        powerActionRestart = isRestart;
+        phase = ScreenPhase.PowerAction;
+        passwordBox.Visible = false;
+        Cursor = Cursors.Default;
+        loginLagTimer?.Start();
+        powerActionTimer.Stop();
+        powerActionTimer.Start();
+        Invalidate();
+    }
+
+    private void EnterSleepMode()
+    {
+        flyout = ActiveFlyout.None;
+        RebuildFlyoutItems();
+        phase = ScreenPhase.Sleeping;
+        passwordBox.Visible = false;
+        Cursor = Cursors.Default;
+        Invalidate();
+    }
+
+    private void WakeFromSleep()
+    {
+        if (phase != ScreenPhase.Sleeping)
+            return;
+
+        phase = ScreenPhase.Login;
+        LayoutLoginControls();
+        if (!signedIn)
+        {
+            passwordBox.Visible = true;
+            passwordBox.Enabled = true;
+            passwordBox.Focus();
+        }
         Invalidate();
     }
 
     private void BeginPasswordCheck()
     {
-        if (!inLoginScreen || checkingPassword || signedIn)
+        if (phase != ScreenPhase.Login || checkingPassword || signedIn)
             return;
 
+        flyout = ActiveFlyout.None;
+        RebuildFlyoutItems();
         checkingPassword = true;
         loginFeedback = "";
         passwordBox.Enabled = false;
@@ -2675,7 +2798,6 @@ internal sealed class ConnectedClientWindow : Form
 
         if (submitLagTimer is not null)
         {
-            // Noticeable laggy remote response before checking password
             submitLagTimer.Interval = lagRng.Next(650, 1350);
             submitLagTimer.Start();
         }
@@ -2705,6 +2827,112 @@ internal sealed class ConnectedClientWindow : Form
         }
     }
 
+    private void HandleLoginClick(Point pt)
+    {
+        if (phase == ScreenPhase.Sleeping)
+        {
+            WakeFromSleep();
+            return;
+        }
+
+        if (phase != ScreenPhase.Login)
+            return;
+
+        // Check active flyout item click first
+        if (flyout != ActiveFlyout.None)
+        {
+            for (int i = 0; i < flyoutItems.Count; i++)
+            {
+                if (flyoutItems[i].Bounds.Contains(pt))
+                {
+                    flyoutItems[i].OnClick();
+                    return;
+                }
+            }
+        }
+
+        if (!checkingPassword && !signedIn && submitRect.Contains(pt))
+        {
+            BeginPasswordCheck();
+            return;
+        }
+
+        if (!netBtnRect.IsEmpty && netBtnRect.Contains(pt))
+        {
+            flyout = flyout == ActiveFlyout.Network ? ActiveFlyout.None : ActiveFlyout.Network;
+            RebuildFlyoutItems();
+            Invalidate();
+            return;
+        }
+
+        if (!easeBtnRect.IsEmpty && easeBtnRect.Contains(pt))
+        {
+            flyout = flyout == ActiveFlyout.EaseOfAccess ? ActiveFlyout.None : ActiveFlyout.EaseOfAccess;
+            RebuildFlyoutItems();
+            Invalidate();
+            return;
+        }
+
+        if (!powerBtnRect.IsEmpty && powerBtnRect.Contains(pt))
+        {
+            flyout = flyout == ActiveFlyout.Power ? ActiveFlyout.None : ActiveFlyout.Power;
+            RebuildFlyoutItems();
+            Invalidate();
+            return;
+        }
+
+        if (flyout != ActiveFlyout.None && !flyoutRect.Contains(pt))
+        {
+            flyout = ActiveFlyout.None;
+            RebuildFlyoutItems();
+            Invalidate();
+        }
+    }
+
+    private void HandleLoginHover(Point pt)
+    {
+        if (phase != ScreenPhase.Login)
+        {
+            Cursor = phase == ScreenPhase.Sleeping ? Cursors.Hand : Cursors.Default;
+            return;
+        }
+
+        int prevBtn = hoveredButton;
+        int prevFly = hoveredFlyoutIndex;
+
+        hoveredButton = -1;
+        hoveredFlyoutIndex = -1;
+
+        if (flyout != ActiveFlyout.None)
+        {
+            for (int i = 0; i < flyoutItems.Count; i++)
+            {
+                if (flyoutItems[i].Bounds.Contains(pt))
+                {
+                    hoveredFlyoutIndex = i;
+                    break;
+                }
+            }
+        }
+
+        if (hoveredFlyoutIndex == -1)
+        {
+            if (!checkingPassword && !signedIn && submitRect.Contains(pt))
+                hoveredButton = 0;
+            else if (!netBtnRect.IsEmpty && netBtnRect.Contains(pt))
+                hoveredButton = 1;
+            else if (!easeBtnRect.IsEmpty && easeBtnRect.Contains(pt))
+                hoveredButton = 2;
+            else if (!powerBtnRect.IsEmpty && powerBtnRect.Contains(pt))
+                hoveredButton = 3;
+        }
+
+        Cursor = (hoveredButton != -1 || hoveredFlyoutIndex != -1) ? Cursors.Hand : Cursors.Default;
+
+        if (prevBtn != hoveredButton || prevFly != hoveredFlyoutIndex)
+            Invalidate();
+    }
+
     private void EnsureWallpaper()
     {
         int w = Math.Max(640, ClientSize.Width);
@@ -2719,7 +2947,7 @@ internal sealed class ConnectedClientWindow : Form
 
     private void LayoutLoginControls()
     {
-        if (!inLoginScreen)
+        if (phase != ScreenPhase.Login)
             return;
 
         int w = ClientSize.Width;
@@ -2735,6 +2963,9 @@ internal sealed class ConnectedClientWindow : Form
 
             passwordBox.SetBounds(x + 6, y + 4, boxW - 12, boxH - 8);
             submitRect = new Rectangle(x + boxW + 6, y, 26, boxH);
+            netBtnRect = Rectangle.Empty;
+            easeBtnRect = new Rectangle(22, h - 46, 30, 26);
+            powerBtnRect = new Rectangle(w - 72, h - 46, 50, 26);
         }
         else if (winVersion == "Windows 11")
         {
@@ -2745,6 +2976,9 @@ internal sealed class ConnectedClientWindow : Form
 
             passwordBox.SetBounds(x + 12, y + 7, boxW - 48, boxH - 14);
             submitRect = new Rectangle(x + boxW - 34, y + 2, 32, boxH - 4);
+            netBtnRect = new Rectangle(w - 122, h - 50, 32, 32);
+            easeBtnRect = new Rectangle(w - 86, h - 50, 32, 32);
+            powerBtnRect = new Rectangle(w - 50, h - 50, 32, 32);
         }
         else
         {
@@ -2756,6 +2990,72 @@ internal sealed class ConnectedClientWindow : Form
 
             passwordBox.SetBounds(x + 8, y + 6, boxW - 16, boxH - 12);
             submitRect = new Rectangle(x + boxW, y, 34, boxH);
+            netBtnRect = new Rectangle(w - 122, h - 50, 32, 32);
+            easeBtnRect = new Rectangle(w - 86, h - 50, 32, 32);
+            powerBtnRect = new Rectangle(w - 50, h - 50, 32, 32);
+        }
+
+        RebuildFlyoutItems();
+    }
+
+    private void RebuildFlyoutItems()
+    {
+        flyoutItems.Clear();
+        flyoutRect = Rectangle.Empty;
+        hoveredFlyoutIndex = -1;
+
+        if (flyout == ActiveFlyout.None || phase != ScreenPhase.Login)
+            return;
+
+        int w = ClientSize.Width;
+        int h = ClientSize.Height;
+
+        if (flyout == ActiveFlyout.Power)
+        {
+            int fw = 152;
+            int itemH = 34;
+            int fh = itemH * 3 + 12;
+            int fx = Math.Clamp(powerBtnRect.Right - fw, 12, w - fw - 12);
+            int fy = powerBtnRect.Top - fh - 8;
+            flyoutRect = new Rectangle(fx, fy, fw, fh);
+
+            flyoutItems.Add((new Rectangle(fx + 6, fy + 6, fw - 12, itemH), "⏾  Sleep", EnterSleepMode));
+            flyoutItems.Add((new Rectangle(fx + 6, fy + 6 + itemH, fw - 12, itemH), "⏻  Shut down", () => StartPowerTransition("Shutting down", false)));
+            flyoutItems.Add((new Rectangle(fx + 6, fy + 6 + itemH * 2, fw - 12, itemH), "↻  Restart", () => StartPowerTransition("Restarting", true)));
+        }
+        else if (flyout == ActiveFlyout.EaseOfAccess)
+        {
+            int fw = 210;
+            int itemH = 34;
+            int fh = itemH * 2 + 12;
+            int fx = winVersion == "Windows 7"
+                ? easeBtnRect.Left
+                : Math.Clamp(easeBtnRect.Right - fw, 12, w - fw - 12);
+            int fy = easeBtnRect.Top - fh - 8;
+            flyoutRect = new Rectangle(fx, fy, fw, fh);
+
+            flyoutItems.Add((
+                new Rectangle(fx + 6, fy + 6, fw - 12, itemH),
+                (highContrast ? "☑  " : "☐  ") + "High contrast",
+                () => { highContrast = !highContrast; RebuildFlyoutItems(); Invalidate(); }));
+
+            flyoutItems.Add((
+                new Rectangle(fx + 6, fy + 6 + itemH, fw - 12, itemH),
+                (largeText ? "☑  " : "☐  ") + "Large text",
+                () => { largeText = !largeText; RebuildFlyoutItems(); Invalidate(); }));
+        }
+        else if (flyout == ActiveFlyout.Network)
+        {
+            int fw = 236;
+            int fh = 104;
+            int fx = Math.Clamp(netBtnRect.Right - fw, 12, w - fw - 12);
+            int fy = netBtnRect.Top - fh - 8;
+            flyoutRect = new Rectangle(fx, fy, fw, fh);
+
+            flyoutItems.Add((
+                new Rectangle(fx + 6, fy + fh - 38, fw - 12, 32),
+                (airplaneMode ? "✈  Airplane mode: On" : "🌐  Ethernet0: Connected"),
+                () => { airplaneMode = !airplaneMode; RebuildFlyoutItems(); Invalidate(); }));
         }
     }
 
@@ -2771,16 +3071,34 @@ internal sealed class ConnectedClientWindow : Form
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
-        if (inLoginScreen)
+        switch (phase)
         {
-            PaintLoginScreen(g);
-            return;
-        }
+            case ScreenPhase.Buffering:
+                PaintBufferingScreen(g, "Connecting.. Please wait", showDelayedText);
+                break;
 
-        PaintBufferingScreen(g);
+            case ScreenPhase.PowerAction:
+                PaintBufferingScreen(g, powerActionText, false);
+                break;
+
+            case ScreenPhase.Sleeping:
+                g.Clear(Color.Black);
+                using (var f = new Font("Segoe UI", 10F))
+                using (var br = new SolidBrush(Color.FromArgb(90, 255, 255, 255)))
+                {
+                    const string hint = "Display asleep — click or press any key to wake";
+                    SizeF s = g.MeasureString(hint, f);
+                    g.DrawString(hint, f, br, (ClientSize.Width - s.Width) / 2f, ClientSize.Height - 42);
+                }
+                break;
+
+            default:
+                PaintLoginScreen(g);
+                break;
+        }
     }
 
-    private void PaintBufferingScreen(Graphics g)
+    private void PaintBufferingScreen(Graphics g, string primaryText, bool showSecondary)
     {
         g.Clear(WindowsBlue);
 
@@ -2790,8 +3108,6 @@ internal sealed class ConnectedClientWindow : Form
         const float spinnerSize = 64f;
         const float gap1 = 18f;
         const float gap2 = 10f;
-
-        const string primaryText = "Connecting.. Please wait";
         const string secondaryText = "It's taking longer than usual";
 
         using var primaryFont = new Font("Segoe UI", 15F, FontStyle.Regular);
@@ -2800,10 +3116,10 @@ internal sealed class ConnectedClientWindow : Form
         using var secondaryBrush = new SolidBrush(Color.FromArgb(228, 240, 255));
 
         SizeF primarySize = g.MeasureString(primaryText, primaryFont);
-        SizeF secondarySize = showDelayedText ? g.MeasureString(secondaryText, secondaryFont) : SizeF.Empty;
+        SizeF secondarySize = showSecondary ? g.MeasureString(secondaryText, secondaryFont) : SizeF.Empty;
 
         float totalHeight = spinnerSize + gap1 + primarySize.Height +
-                            (showDelayedText ? gap2 + secondarySize.Height : 0f);
+                            (showSecondary ? gap2 + secondarySize.Height : 0f);
 
         float startY = Math.Max(20f, (h - totalHeight) / 2f);
         float cx = w / 2f;
@@ -2819,7 +3135,7 @@ internal sealed class ConnectedClientWindow : Form
             (w - primarySize.Width) / 2f,
             primaryY);
 
-        if (showDelayedText)
+        if (showSecondary)
         {
             float secondaryY = primaryY + primarySize.Height + gap2;
             g.DrawString(
@@ -2867,15 +3183,21 @@ internal sealed class ConnectedClientWindow : Form
         int w = ClientSize.Width;
         int h = ClientSize.Height;
 
-        if (wallpaperCache is not null)
+        if (highContrast)
+        {
+            g.Clear(Color.Black);
+        }
+        else if (wallpaperCache is not null)
+        {
             g.DrawImage(wallpaperCache, 0, 0, w, h);
-        else
-            g.Clear(WindowsBlue);
-
-        // Subtle darkening veil for authentic readability
-        int veilAlpha = winVersion == "Windows 7" ? 28 : (winVersion == "Windows 11" ? 58 : 42);
-        using (var veil = new SolidBrush(Color.FromArgb(veilAlpha, 0, 0, 0)))
+            int veilAlpha = winVersion == "Windows 7" ? 28 : (winVersion == "Windows 11" ? 58 : 42);
+            using var veil = new SolidBrush(Color.FromArgb(veilAlpha, 0, 0, 0));
             g.FillRectangle(veil, 0, 0, w, h);
+        }
+        else
+        {
+            g.Clear(WindowsBlue);
+        }
 
         if (winVersion == "Windows 7")
             PaintWin7Login(g, w, h);
@@ -2883,22 +3205,21 @@ internal sealed class ConnectedClientWindow : Form
             PaintWin11Login(g, w, h);
         else
             PaintWin10Login(g, w, h);
+
+        if (flyout != ActiveFlyout.None)
+            PaintFlyout(g);
     }
 
     private void PaintWin10Login(Graphics g, int w, int h)
     {
-        // Centered circular avatar
         int avatarSize = 132;
         int ax = (w - avatarSize) / 2;
         int ay = (int)(h * 0.59f) - avatarSize - 68;
         DrawUserAvatarCircle(g, ax, ay, avatarSize, Color.FromArgb(168, 168, 172, 178));
 
-        // Display name
-        using var nameFont = new Font("Segoe UI", 26F, FontStyle.Regular);
+        using var nameFont = new Font("Segoe UI", largeText ? 30F : 26F, FontStyle.Regular);
         SizeF nameSize = g.MeasureString(displayName, nameFont);
-        float nameX = (w - nameSize.Width) / 2f;
-        float nameY = ay + avatarSize + 14;
-        DrawShadowText(g, displayName, nameFont, Color.White, nameX, nameY);
+        DrawShadowText(g, displayName, nameFont, Color.White, (w - nameSize.Width) / 2f, ay + avatarSize + 14);
 
         int boxY = (int)(h * 0.59f);
 
@@ -2916,14 +3237,15 @@ internal sealed class ConnectedClientWindow : Form
             int totalW = boxW + 34;
             int x = (w - totalW) / 2;
 
-            // Password white box
             using (var bg = new SolidBrush(Color.White))
                 g.FillRectangle(bg, x, boxY, boxW, boxH);
-            using (var border = new Pen(Color.FromArgb(200, 255, 255, 255), 1.5f))
+            using (var border = new Pen(highContrast ? Color.Yellow : Color.FromArgb(200, 255, 255, 255), 1.5f))
                 g.DrawRectangle(border, x, boxY, boxW, boxH);
 
-            // Submit arrow button
-            using (var btnBg = new SolidBrush(Color.FromArgb(165, 92, 92, 96)))
+            Color btnFill = hoveredButton == 0
+                ? Color.FromArgb(210, 120, 120, 126)
+                : Color.FromArgb(165, 92, 92, 96);
+            using (var btnBg = new SolidBrush(btnFill))
                 g.FillRectangle(btnBg, submitRect);
             using (var btnBorder = new Pen(Color.FromArgb(190, 255, 255, 255), 1.2f))
                 g.DrawRectangle(btnBorder, submitRect);
@@ -2936,13 +3258,13 @@ internal sealed class ConnectedClientWindow : Form
             }
             else if (!string.IsNullOrEmpty(loginFeedback))
             {
-                using var errFont = new Font("Segoe UI", 10.5F, FontStyle.Regular);
+                using var errFont = new Font("Segoe UI", largeText ? 12F : 10.5F, FontStyle.Regular);
                 SizeF es = g.MeasureString(loginFeedback, errFont);
                 DrawShadowText(g, loginFeedback, errFont, Color.White, (w - es.Width) / 2f, boxY + boxH + 14);
             }
         }
 
-        DrawModernBottomRightIcons(g, w, h, isWin11: false);
+        DrawModernBottomRightIcons(g, isWin11: false);
     }
 
     private void PaintWin11Login(Graphics g, int w, int h)
@@ -2951,13 +3273,12 @@ internal sealed class ConnectedClientWindow : Form
         int ax = (w - avatarSize) / 2;
         int ay = (int)(h * 0.58f) - avatarSize - 68;
 
-        // Soft shadow behind avatar
         using (var shadow = new SolidBrush(Color.FromArgb(65, 0, 0, 0)))
             g.FillEllipse(shadow, ax + 2, ay + 4, avatarSize, avatarSize);
 
         DrawUserAvatarCircle(g, ax, ay, avatarSize, Color.FromArgb(185, 130, 140, 156));
 
-        using var nameFont = new Font("Segoe UI Semibold", 24F, FontStyle.Regular);
+        using var nameFont = new Font("Segoe UI Semibold", largeText ? 28F : 24F, FontStyle.Regular);
         SizeF nameSize = g.MeasureString(displayName, nameFont);
         DrawShadowText(g, displayName, nameFont, Color.White, (w - nameSize.Width) / 2f, ay + avatarSize + 14);
 
@@ -2980,14 +3301,20 @@ internal sealed class ConnectedClientWindow : Form
             using var pill = RoundedRect(rect, 6);
             using (var bg = new SolidBrush(Color.FromArgb(228, 32, 37, 46)))
                 g.FillPath(bg, pill);
-            using (var border = new Pen(Color.FromArgb(95, 255, 255, 255), 1f))
+            using (var border = new Pen(highContrast ? Color.Yellow : Color.FromArgb(95, 255, 255, 255), 1f))
                 g.DrawPath(border, pill);
 
-            // Windows 11 bottom cyan focus line
             using (var accent = new Pen(Color.FromArgb(230, 96, 205, 255), 2f))
                 g.DrawLine(accent, x + 4, boxY + boxH - 1, x + boxW - 4, boxY + boxH - 1);
 
-            DrawRightArrow(g, submitRect, Color.FromArgb(230, 255, 255, 255));
+            if (hoveredButton == 0)
+            {
+                using var hov = new SolidBrush(Color.FromArgb(55, 255, 255, 255));
+                using var hp = RoundedRect(submitRect, 4);
+                g.FillPath(hov, hp);
+            }
+
+            DrawRightArrow(g, submitRect, Color.FromArgb(235, 255, 255, 255));
 
             if (checkingPassword)
             {
@@ -2995,13 +3322,13 @@ internal sealed class ConnectedClientWindow : Form
             }
             else if (!string.IsNullOrEmpty(loginFeedback))
             {
-                using var errFont = new Font("Segoe UI", 10F, FontStyle.Regular);
+                using var errFont = new Font("Segoe UI", largeText ? 11.5F : 10F, FontStyle.Regular);
                 SizeF es = g.MeasureString(loginFeedback, errFont);
                 DrawShadowText(g, loginFeedback, errFont, Color.FromArgb(255, 232, 232), (w - es.Width) / 2f, boxY + boxH + 14);
             }
         }
 
-        DrawModernBottomRightIcons(g, w, h, isWin11: true);
+        DrawModernBottomRightIcons(g, isWin11: true);
     }
 
     private void PaintWin7Login(Graphics g, int w, int h)
@@ -3010,7 +3337,6 @@ internal sealed class ConnectedClientWindow : Form
         int fx = (w - frameSize) / 2;
         int fy = (int)(h * 0.56f) - frameSize - 56;
 
-        // Aero glass square portrait frame
         var outer = new Rectangle(fx, fy, frameSize, frameSize);
         using (var outerPath = RoundedRect(outer, 10))
         {
@@ -3032,7 +3358,6 @@ internal sealed class ConnectedClientWindow : Form
             LinearGradientMode.Vertical))
             g.FillRectangle(innerBg, inner);
 
-        // Simple silhouette inside square tile
         using (var sil = new SolidBrush(Color.FromArgb(72, 112, 158)))
         {
             int head = 28;
@@ -3040,7 +3365,7 @@ internal sealed class ConnectedClientWindow : Form
             g.FillPie(sil, inner.X + 12, inner.Y + 46, inner.Width - 24, 54, 180, 180);
         }
 
-        using var nameFont = new Font("Segoe UI", 16F, FontStyle.Regular);
+        using var nameFont = new Font("Segoe UI", largeText ? 19F : 16F, FontStyle.Regular);
         SizeF nameSize = g.MeasureString(displayName, nameFont);
         DrawShadowText(g, displayName, nameFont, Color.White, (w - nameSize.Width) / 2f, fy + frameSize + 10);
 
@@ -3065,17 +3390,16 @@ internal sealed class ConnectedClientWindow : Form
             {
                 using var bg = new SolidBrush(Color.White);
                 g.FillPath(bg, inputPath);
-                using var border = new Pen(Color.FromArgb(180, 90, 130, 170), 1.2f);
+                using var border = new Pen(highContrast ? Color.Yellow : Color.FromArgb(180, 90, 130, 170), 1.2f);
                 g.DrawPath(border, inputPath);
             }
 
-            // Glossy blue Aero submit button
             using (var btnPath = RoundedRect(submitRect, 4))
             {
                 using var btnGrad = new LinearGradientBrush(
                     submitRect,
-                    Color.FromArgb(120, 198, 255),
-                    Color.FromArgb(24, 102, 186),
+                    hoveredButton == 0 ? Color.FromArgb(165, 222, 255) : Color.FromArgb(120, 198, 255),
+                    hoveredButton == 0 ? Color.FromArgb(46, 132, 220) : Color.FromArgb(24, 102, 186),
                     LinearGradientMode.Vertical);
                 g.FillPath(btnGrad, btnPath);
                 using var btnPen = new Pen(Color.FromArgb(215, 255, 255, 255), 1f);
@@ -3089,7 +3413,7 @@ internal sealed class ConnectedClientWindow : Form
             }
             else if (!string.IsNullOrEmpty(loginFeedback))
             {
-                using var errFont = new Font("Segoe UI", 9.5F, FontStyle.Regular);
+                using var errFont = new Font("Segoe UI", largeText ? 11F : 9.5F, FontStyle.Regular);
                 SizeF es = g.MeasureString(loginFeedback, errFont);
                 DrawShadowText(g, loginFeedback, errFont, Color.White, (w - es.Width) / 2f, boxY + boxH + 12);
             }
@@ -3103,7 +3427,6 @@ internal sealed class ConnectedClientWindow : Form
             float bx = (w - bs.Width) / 2f + 12;
             float by = h - 54;
 
-            // Classic 4-color mini flag
             int fx0 = (int)(bx - 28);
             int fy0 = (int)(by + 5);
             g.FillRectangle(Brushes.OrangeRed, fx0, fy0, 9, 9);
@@ -3114,26 +3437,148 @@ internal sealed class ConnectedClientWindow : Form
             DrawShadowText(g, brand, brandFont, Color.White, bx, by);
         }
 
-        // Bottom-left Aero Ease of Access button
-        var easeRect = new Rectangle(22, h - 46, 28, 26);
-        using (var ep = RoundedRect(easeRect, 4))
-        using (var eb = new LinearGradientBrush(easeRect, Color.FromArgb(140, 120, 195, 255), Color.FromArgb(150, 26, 94, 168), LinearGradientMode.Vertical))
+        // Bottom-left Aero Ease of Access button (reactive)
+        using (var ep = RoundedRect(easeBtnRect, 4))
+        using (var eb = new LinearGradientBrush(
+            easeBtnRect,
+            hoveredButton == 2 || flyout == ActiveFlyout.EaseOfAccess
+                ? Color.FromArgb(190, 155, 215, 255)
+                : Color.FromArgb(140, 120, 195, 255),
+            Color.FromArgb(155, 26, 94, 168),
+            LinearGradientMode.Vertical))
         {
             g.FillPath(eb, ep);
-            using var p = new Pen(Color.FromArgb(190, 255, 255, 255), 1f);
+            using var p = new Pen(Color.FromArgb(205, 255, 255, 255), 1f);
             g.DrawPath(p, ep);
-            g.DrawEllipse(Pens.White, easeRect.X + 7, easeRect.Y + 6, 14, 14);
+            g.DrawEllipse(Pens.White, easeBtnRect.X + 8, easeBtnRect.Y + 6, 14, 14);
         }
 
-        // Bottom-right Aero red Shut down button
-        var shutRect = new Rectangle(w - 64, h - 46, 42, 26);
-        using (var sp = RoundedRect(shutRect, 4))
-        using (var sb = new LinearGradientBrush(shutRect, Color.FromArgb(235, 232, 92, 78), Color.FromArgb(235, 152, 26, 20), LinearGradientMode.Vertical))
+        // Bottom-right Aero red Shut down split button (reactive)
+        using (var sp = RoundedRect(powerBtnRect, 4))
+        using (var sb = new LinearGradientBrush(
+            powerBtnRect,
+            hoveredButton == 3 || flyout == ActiveFlyout.Power
+                ? Color.FromArgb(245, 248, 120, 102)
+                : Color.FromArgb(235, 232, 92, 78),
+            Color.FromArgb(235, 152, 26, 20),
+            LinearGradientMode.Vertical))
         {
             g.FillPath(sb, sp);
-            using var p = new Pen(Color.FromArgb(200, 255, 255, 255), 1f);
+            using var p = new Pen(Color.FromArgb(215, 255, 255, 255), 1f);
             g.DrawPath(p, sp);
-            DrawPowerGlyph(g, shutRect.X + 13, shutRect.Y + 13, 6f, Color.White);
+            DrawPowerGlyph(g, powerBtnRect.X + 16, powerBtnRect.Y + 13, 6f, Color.White);
+            g.DrawLine(p, powerBtnRect.X + 32, powerBtnRect.Y + 2, powerBtnRect.X + 32, powerBtnRect.Bottom - 2);
+            // Tiny dropdown arrow
+            g.FillPolygon(Brushes.White, [
+                new Point(powerBtnRect.X + 37, powerBtnRect.Y + 11),
+                new Point(powerBtnRect.X + 45, powerBtnRect.Y + 11),
+                new Point(powerBtnRect.X + 41, powerBtnRect.Y + 16)
+            ]);
+        }
+    }
+
+    private void DrawModernBottomRightIcons(Graphics g, bool isWin11)
+    {
+        DrawIconHoverBg(g, netBtnRect, hoveredButton == 1 || flyout == ActiveFlyout.Network, isWin11);
+        DrawIconHoverBg(g, easeBtnRect, hoveredButton == 2 || flyout == ActiveFlyout.EaseOfAccess, isWin11);
+        DrawIconHoverBg(g, powerBtnRect, hoveredButton == 3 || flyout == ActiveFlyout.Power, isWin11);
+
+        using var pen = new Pen(Color.FromArgb(240, 255, 255, 255), isWin11 ? 1.5f : 1.7f);
+
+        // Network icon (globe for Win10, Wi-Fi arcs for Win11)
+        float nx = netBtnRect.X + netBtnRect.Width / 2f;
+        float ny = netBtnRect.Y + netBtnRect.Height / 2f;
+        if (isWin11)
+        {
+            g.DrawArc(pen, nx - 10, ny - 6, 20, 20, 225, 90);
+            g.DrawArc(pen, nx - 6.5f, ny - 2, 13, 13, 225, 90);
+            using var dot = new SolidBrush(Color.White);
+            g.FillEllipse(dot, nx - 1.5f, ny + 4, 3, 3);
+        }
+        else
+        {
+            g.DrawEllipse(pen, nx - 9, ny - 9, 18, 18);
+            g.DrawEllipse(pen, nx - 4.5f, ny - 9, 9, 18);
+            g.DrawLine(pen, nx - 9, ny, nx + 9, ny);
+        }
+
+        if (airplaneMode)
+        {
+            using var slash = new Pen(Color.FromArgb(235, 248, 113, 113), 2f);
+            g.DrawLine(slash, nx - 8, ny - 8, nx + 8, ny + 8);
+        }
+
+        // Ease of Access / Accessibility icon
+        float ex = easeBtnRect.X + easeBtnRect.Width / 2f;
+        float ey = easeBtnRect.Y + easeBtnRect.Height / 2f;
+        g.DrawArc(pen, ex - 9, ey - 9, 18, 18, 35, 290);
+        g.DrawLine(pen, ex, ey - 5, ex, ey);
+        g.DrawLine(pen, ex, ey, ex + 4, ey + 2);
+
+        // Power icon
+        float px = powerBtnRect.X + powerBtnRect.Width / 2f;
+        float py = powerBtnRect.Y + powerBtnRect.Height / 2f;
+        DrawPowerGlyph(g, px, py, 8.5f, Color.White);
+    }
+
+    private static void DrawIconHoverBg(Graphics g, Rectangle rect, bool active, bool rounded)
+    {
+        if (!active || rect.IsEmpty)
+            return;
+
+        using var br = new SolidBrush(Color.FromArgb(65, 255, 255, 255));
+        if (rounded)
+        {
+            using var p = RoundedRect(rect, 5);
+            g.FillPath(br, p);
+        }
+        else
+        {
+            g.FillRectangle(br, rect);
+        }
+    }
+
+    private void PaintFlyout(Graphics g)
+    {
+        if (flyoutRect.IsEmpty)
+            return;
+
+        int radius = winVersion == "Windows 11" ? 8 : (winVersion == "Windows 7" ? 4 : 2);
+        using var path = RoundedRect(flyoutRect, radius);
+        using (var bg = new SolidBrush(Color.FromArgb(238, 32, 34, 38)))
+            g.FillPath(bg, path);
+        using (var border = new Pen(Color.FromArgb(110, 255, 255, 255), 1f))
+            g.DrawPath(border, path);
+
+        if (flyout == ActiveFlyout.Network)
+        {
+            using var titleFont = new Font("Segoe UI Semibold", 9.5F);
+            using var subFont = new Font("Segoe UI", 8.5F);
+            using var white = new SolidBrush(Color.White);
+            using var muted = new SolidBrush(Color.FromArgb(185, 210, 225));
+            g.DrawString(
+                airplaneMode ? "No internet connection" : "Ethernet0 — Connected",
+                titleFont, white, flyoutRect.X + 12, flyoutRect.Y + 12);
+            g.DrawString(
+                $"IPv4: {device.IP}  •  Secured",
+                subFont, muted, flyoutRect.X + 12, flyoutRect.Y + 34);
+        }
+
+        using var itemFont = new Font("Segoe UI", 9.5F, FontStyle.Regular);
+        using var sf = new StringFormat { LineAlignment = StringAlignment.Center };
+
+        for (int i = 0; i < flyoutItems.Count; i++)
+        {
+            var item = flyoutItems[i];
+            if (hoveredFlyoutIndex == i)
+            {
+                using var hov = new SolidBrush(Color.FromArgb(65, 255, 255, 255));
+                using var ip = RoundedRect(item.Bounds, radius);
+                g.FillPath(hov, ip);
+            }
+
+            var textRect = new Rectangle(item.Bounds.X + 10, item.Bounds.Y, item.Bounds.Width - 16, item.Bounds.Height);
+            g.DrawString(item.Label, itemFont, Brushes.White, textRect, sf);
         }
     }
 
@@ -3177,39 +3622,6 @@ internal sealed class ConnectedClientWindow : Form
         using var pen = new Pen(color, 1.7f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
         g.DrawArc(pen, cx - r, cy - r, r * 2f, r * 2f, -55, 290);
         g.DrawLine(pen, cx, cy - r - 1.5f, cx, cy);
-    }
-
-    private static void DrawModernBottomRightIcons(Graphics g, int w, int h, bool isWin11)
-    {
-        float y = h - 34;
-        float powerX = w - 34;
-        float easeX = w - 70;
-        float netX = w - 106;
-
-        using var pen = new Pen(Color.FromArgb(235, 255, 255, 255), isWin11 ? 1.5f : 1.7f);
-
-        // Network icon (globe for Win10, Wi-Fi arcs for Win11)
-        if (isWin11)
-        {
-            g.DrawArc(pen, netX - 10, y - 6, 20, 20, 225, 90);
-            g.DrawArc(pen, netX - 6.5f, y - 2, 13, 13, 225, 90);
-            using var dot = new SolidBrush(Color.White);
-            g.FillEllipse(dot, netX - 1.5f, y + 4, 3, 3);
-        }
-        else
-        {
-            g.DrawEllipse(pen, netX - 9, y - 9, 18, 18);
-            g.DrawEllipse(pen, netX - 4.5f, y - 9, 9, 18);
-            g.DrawLine(pen, netX - 9, y, netX + 9, y);
-        }
-
-        // Ease of Access / Accessibility icon
-        g.DrawArc(pen, easeX - 9, y - 9, 18, 18, 35, 290);
-        g.DrawLine(pen, easeX, y - 5, easeX, y);
-        g.DrawLine(pen, easeX, y, easeX + 4, y + 2);
-
-        // Power icon
-        DrawPowerGlyph(g, powerX, y, 8.5f, Color.White);
     }
 
     private static GraphicsPath RoundedRect(Rectangle rect, int radius)
