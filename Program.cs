@@ -345,6 +345,10 @@ public sealed class Device
     public string OS { get; set; } = "";
     public string AccountType { get; set; } = "";
     public bool Glitch { get; set; } = false;
+    public bool ShowLoginScreen { get; set; } = false;
+    public string LoginWindowsVersion { get; set; } = "Windows 10";
+    public string LoginDisplayName { get; set; } = "";
+    public string LoginWallpaperPath { get; set; } = "";
 
     public string[] Values() =>
         [IP, Tag, UserPC, Version, Status,
@@ -446,6 +450,22 @@ internal static class Store
         var temp = GliFilePath + ".tmp";
         File.WriteAllText(temp, text ?? "", Encoding.UTF8);
         File.Move(temp, GliFilePath, true);
+    }
+
+    public static string WallpapersDirectory =>
+        Path.Combine(DirectoryPath, "wallpapers");
+
+    public static string SaveWallpaperCopy(string sourcePath)
+    {
+        Directory.CreateDirectory(WallpapersDirectory);
+        string ext = Path.GetExtension(sourcePath);
+        if (string.IsNullOrWhiteSpace(ext))
+            ext = ".png";
+        string dest = Path.Combine(
+            WallpapersDirectory,
+            Guid.NewGuid().ToString("N") + ext.ToLowerInvariant());
+        File.Copy(sourcePath, dest, true);
+        return dest;
     }
 }
 
@@ -1687,28 +1707,740 @@ internal sealed class ToggleSwitch : Control
     }
 }
 
+internal static class WallpaperStudio
+{
+    private static readonly object Sync = new();
+    private static readonly Dictionary<string, int> AssignedTheme = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, Queue<int>> ShuffledPools = new(StringComparer.OrdinalIgnoreCase);
+
+    private static int ThemeCountFor(string version) => version switch
+    {
+        "Windows 7" => 3,
+        "Windows 11" => 4,
+        _ => 4
+    };
+
+    private static int NextShuffledTheme(string version)
+    {
+        int count = ThemeCountFor(version);
+        if (!ShuffledPools.TryGetValue(version, out var queue) || queue.Count == 0)
+        {
+            var list = Enumerable.Range(0, count).ToList();
+            for (int i = list.Count - 1; i > 0; i--)
+            {
+                int j = Random.Shared.Next(i + 1);
+                (list[i], list[j]) = (list[j], list[i]);
+            }
+            queue = new Queue<int>(list);
+            ShuffledPools[version] = queue;
+        }
+        return queue.Dequeue();
+    }
+
+    public static Bitmap CreateForDevice(Device device, int width, int height)
+    {
+        width = Math.Max(640, width);
+        height = Math.Max(400, height);
+
+        if (!string.IsNullOrWhiteSpace(device.LoginWallpaperPath) &&
+            File.Exists(device.LoginWallpaperPath))
+        {
+            try
+            {
+                byte[] bytes = File.ReadAllBytes(device.LoginWallpaperPath);
+                using var ms = new MemoryStream(bytes);
+                using var src = Image.FromStream(ms);
+                var bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+                using var g = Graphics.FromImage(bmp);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                DrawCover(g, src, width, height);
+                return bmp;
+            }
+            catch
+            {
+                // Fall back to built-in shuffled wallpaper
+            }
+        }
+
+        string version = NormalizeVersion(device.LoginWindowsVersion);
+        string deviceKey = $"{device.IP}|{device.UserPC}|{device.Tag}|{version}";
+        int theme;
+        lock (Sync)
+        {
+            if (!AssignedTheme.TryGetValue(deviceKey, out theme))
+            {
+                theme = NextShuffledTheme(version);
+                AssignedTheme[deviceKey] = theme;
+            }
+        }
+
+        var canvas = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+        using var gr = Graphics.FromImage(canvas);
+        gr.SmoothingMode = SmoothingMode.AntiAlias;
+        gr.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        gr.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+        switch (version)
+        {
+            case "Windows 7":
+                RenderWin7(gr, width, height, theme);
+                break;
+            case "Windows 11":
+                RenderWin11(gr, width, height, theme);
+                break;
+            default:
+                RenderWin10(gr, width, height, theme);
+                break;
+        }
+
+        return canvas;
+    }
+
+    public static string NormalizeVersion(string? version) => (version ?? "").Trim() switch
+    {
+        "7" or "Windows 7" => "Windows 7",
+        "11" or "Windows 11" => "Windows 11",
+        _ => "Windows 10"
+    };
+
+    private static void DrawCover(Graphics g, Image img, int w, int h)
+    {
+        float scale = Math.Max((float)w / img.Width, (float)h / img.Height);
+        float drawW = img.Width * scale;
+        float drawH = img.Height * scale;
+        float x = (w - drawW) / 2f;
+        float y = (h - drawH) / 2f;
+        g.DrawImage(img, x, y, drawW, drawH);
+    }
+
+    private static void RenderWin10(Graphics g, int w, int h, int theme)
+    {
+        switch (theme % 4)
+        {
+            case 0:
+                DrawWin10CoastalCave(g, w, h);
+                break;
+            case 1:
+                DrawWin10HeroBeam(g, w, h);
+                break;
+            case 2:
+                DrawWin10AlpineSunset(g, w, h);
+                break;
+            default:
+                DrawWin10DesertDunes(g, w, h);
+                break;
+        }
+    }
+
+    private static void DrawWin10CoastalCave(Graphics g, int w, int h)
+    {
+        // Sky
+        using (var sky = new LinearGradientBrush(
+            new Rectangle(0, 0, w, (int)(h * 0.65f)),
+            Color.FromArgb(24, 96, 176),
+            Color.FromArgb(148, 206, 238),
+            LinearGradientMode.Vertical))
+            g.FillRectangle(sky, 0, 0, w, h * 0.65f);
+
+        // Soft clouds
+        using (var cloudBrush = new SolidBrush(Color.FromArgb(90, 255, 255, 255)))
+        {
+            g.FillEllipse(cloudBrush, w * 0.30f, h * 0.22f, w * 0.26f, h * 0.09f);
+            g.FillEllipse(cloudBrush, w * 0.44f, h * 0.18f, w * 0.22f, h * 0.08f);
+            g.FillEllipse(cloudBrush, w * 0.56f, h * 0.28f, w * 0.20f, h * 0.07f);
+        }
+
+        // Ocean
+        using (var sea = new LinearGradientBrush(
+            new Rectangle(0, (int)(h * 0.54f), w, (int)(h * 0.18f)),
+            Color.FromArgb(16, 86, 118),
+            Color.FromArgb(46, 134, 152),
+            LinearGradientMode.Vertical))
+            g.FillRectangle(sea, 0, h * 0.54f, w, h * 0.18f);
+
+        // Sea foam line
+        using (var foam = new Pen(Color.FromArgb(170, 235, 248, 252), 3f))
+            g.DrawBezier(foam,
+                w * 0.20f, h * 0.66f,
+                w * 0.42f, h * 0.64f,
+                w * 0.62f, h * 0.68f,
+                w * 0.85f, h * 0.66f);
+
+        // Distant sea stacks
+        using (var rockBrush = new SolidBrush(Color.FromArgb(72, 62, 50)))
+        {
+            g.FillPolygon(rockBrush, [
+                new PointF(w * 0.50f, h * 0.58f),
+                new PointF(w * 0.54f, h * 0.44f),
+                new PointF(w * 0.57f, h * 0.41f),
+                new PointF(w * 0.60f, h * 0.46f),
+                new PointF(w * 0.62f, h * 0.58f)
+            ]);
+            g.FillPolygon(rockBrush, [
+                new PointF(w * 0.36f, h * 0.58f),
+                new PointF(w * 0.39f, h * 0.50f),
+                new PointF(w * 0.43f, h * 0.51f),
+                new PointF(w * 0.45f, h * 0.58f)
+            ]);
+        }
+
+        // Warm sandy beach
+        using (var sand = new LinearGradientBrush(
+            new Rectangle(0, (int)(h * 0.65f), w, (int)(h * 0.36f)),
+            Color.FromArgb(168, 132, 92),
+            Color.FromArgb(62, 44, 28),
+            LinearGradientMode.Vertical))
+            g.FillRectangle(sand, 0, h * 0.65f, w, h * 0.36f);
+
+        // Cave arch silhouette framing the view
+        using var cavePath = new GraphicsPath();
+        cavePath.AddRectangle(new RectangleF(0, 0, w, h));
+        var opening = new GraphicsPath();
+        opening.AddClosedCurve([
+            new PointF(w * 0.14f, h * 0.78f),
+            new PointF(w * 0.12f, h * 0.44f),
+            new PointF(w * 0.28f, h * 0.18f),
+            new PointF(w * 0.52f, h * 0.12f),
+            new PointF(w * 0.76f, h * 0.24f),
+            new PointF(w * 0.88f, h * 0.58f),
+            new PointF(w * 0.84f, h * 0.88f),
+            new PointF(w * 0.50f, h * 0.94f)
+        ], 0.45f);
+        cavePath.AddPath(opening, false);
+        cavePath.FillMode = FillMode.Alternate;
+
+        using (var caveBrush = new LinearGradientBrush(
+            new Rectangle(0, 0, w, h),
+            Color.FromArgb(24, 18, 12),
+            Color.FromArgb(42, 30, 18),
+            LinearGradientMode.ForwardDiagonal))
+            g.FillPath(caveBrush, cavePath);
+    }
+
+    private static void DrawWin10HeroBeam(Graphics g, int w, int h)
+    {
+        using (var bg = new LinearGradientBrush(
+            new Rectangle(0, 0, w, h),
+            Color.FromArgb(4, 16, 36),
+            Color.FromArgb(10, 44, 86),
+            LinearGradientMode.ForwardDiagonal))
+            g.FillRectangle(bg, 0, 0, w, h);
+
+        // Volumetric light glow behind window panes
+        using (var glowPath = new GraphicsPath())
+        {
+            glowPath.AddEllipse(w * 0.25f, h * 0.05f, w * 0.68f, h * 0.88f);
+            using var pgb = new PathGradientBrush(glowPath)
+            {
+                CenterColor = Color.FromArgb(190, 56, 189, 248),
+                SurroundColors = [Color.FromArgb(0, 6, 24, 52)]
+            };
+            g.FillPath(pgb, glowPath);
+        }
+
+        // Angled light beams
+        using (var beam1 = new LinearGradientBrush(
+            new PointF(w * 0.58f, h * 0.45f),
+            new PointF(w * 0.08f, h * 0.95f),
+            Color.FromArgb(120, 96, 215, 255),
+            Color.FromArgb(0, 10, 40, 80)))
+        {
+            g.FillPolygon(beam1, [
+                new PointF(w * 0.52f, h * 0.24f),
+                new PointF(w * 0.78f, h * 0.16f),
+                new PointF(w * 0.40f, h * 1.00f),
+                new PointF(w * 0.02f, h * 0.86f)
+            ]);
+        }
+
+        // Crisp glowing Windows panes in perspective
+        using (var paneBrush = new LinearGradientBrush(
+            new Rectangle((int)(w * 0.50f), (int)(h * 0.20f), (int)(w * 0.34f), (int)(h * 0.58f)),
+            Color.FromArgb(220, 160, 232, 255),
+            Color.FromArgb(160, 28, 134, 224),
+            LinearGradientMode.ForwardDiagonal))
+        {
+            // Top-left pane
+            g.FillPolygon(paneBrush, [
+                new PointF(w * 0.52f, h * 0.30f),
+                new PointF(w * 0.65f, h * 0.26f),
+                new PointF(w * 0.65f, h * 0.47f),
+                new PointF(w * 0.52f, h * 0.47f)
+            ]);
+            // Top-right pane
+            g.FillPolygon(paneBrush, [
+                new PointF(w * 0.67f, h * 0.25f),
+                new PointF(w * 0.83f, h * 0.20f),
+                new PointF(w * 0.83f, h * 0.47f),
+                new PointF(w * 0.67f, h * 0.47f)
+            ]);
+            // Bottom-left pane
+            g.FillPolygon(paneBrush, [
+                new PointF(w * 0.52f, h * 0.50f),
+                new PointF(w * 0.65f, h * 0.50f),
+                new PointF(w * 0.65f, h * 0.70f),
+                new PointF(w * 0.52f, h * 0.66f)
+            ]);
+            // Bottom-right pane
+            g.FillPolygon(paneBrush, [
+                new PointF(w * 0.67f, h * 0.50f),
+                new PointF(w * 0.83f, h * 0.50f),
+                new PointF(w * 0.83f, h * 0.76f),
+                new PointF(w * 0.67f, h * 0.71f)
+            ]);
+        }
+    }
+
+    private static void DrawWin10AlpineSunset(Graphics g, int w, int h)
+    {
+        using (var sky = new LinearGradientBrush(
+            new Rectangle(0, 0, w, (int)(h * 0.72f)),
+            Color.FromArgb(26, 32, 74),
+            Color.FromArgb(236, 138, 86),
+            LinearGradientMode.Vertical))
+        {
+            var cb = new ColorBlend
+            {
+                Colors = [Color.FromArgb(20, 26, 62), Color.FromArgb(88, 62, 114), Color.FromArgb(228, 124, 82), Color.FromArgb(250, 198, 120)],
+                Positions = [0f, 0.42f, 0.78f, 1f]
+            };
+            sky.InterpolationColors = cb;
+            g.FillRectangle(sky, 0, 0, w, h * 0.72f);
+        }
+
+        // Sun glow
+        using (var sunPath = new GraphicsPath())
+        {
+            sunPath.AddEllipse(w * 0.52f, h * 0.28f, w * 0.34f, h * 0.48f);
+            using var pgb = new PathGradientBrush(sunPath)
+            {
+                CenterColor = Color.FromArgb(180, 255, 232, 178),
+                SurroundColors = [Color.FromArgb(0, 255, 160, 90)]
+            };
+            g.FillPath(pgb, sunPath);
+        }
+
+        // Layered mountain ridges
+        DrawMountainRidge(g, w, h, 0.56f, 0.16f, Color.FromArgb(72, 62, 98), 11);
+        DrawMountainRidge(g, w, h, 0.63f, 0.15f, Color.FromArgb(48, 44, 76), 27);
+        DrawMountainRidge(g, w, h, 0.70f, 0.12f, Color.FromArgb(28, 30, 54), 43);
+
+        // Reflective lake
+        using (var lake = new LinearGradientBrush(
+            new Rectangle(0, (int)(h * 0.72f), w, (int)(h * 0.29f)),
+            Color.FromArgb(92, 66, 94),
+            Color.FromArgb(16, 20, 38),
+            LinearGradientMode.Vertical))
+            g.FillRectangle(lake, 0, h * 0.72f, w, h * 0.29f);
+    }
+
+    private static void DrawWin10DesertDunes(Graphics g, int w, int h)
+    {
+        using (var sky = new LinearGradientBrush(
+            new Rectangle(0, 0, w, (int)(h * 0.55f)),
+            Color.FromArgb(24, 94, 178),
+            Color.FromArgb(168, 212, 240),
+            LinearGradientMode.Vertical))
+            g.FillRectangle(sky, 0, 0, w, h * 0.55f);
+
+        // Back dune
+        using (var backDune = new LinearGradientBrush(
+            new Rectangle(0, (int)(h * 0.44f), w, (int)(h * 0.34f)),
+            Color.FromArgb(228, 174, 110),
+            Color.FromArgb(174, 114, 58),
+            LinearGradientMode.Vertical))
+        {
+            using var p = new GraphicsPath();
+            p.AddBezier(0, h * 0.56f, w * 0.28f, h * 0.42f, w * 0.66f, h * 0.46f, w, h * 0.58f);
+            p.AddLine(w, h, 0, h);
+            p.CloseFigure();
+            g.FillPath(backDune, p);
+        }
+
+        // Mid dune
+        using (var midDune = new LinearGradientBrush(
+            new Rectangle(0, (int)(h * 0.54f), w, (int)(h * 0.46f)),
+            Color.FromArgb(214, 146, 78),
+            Color.FromArgb(124, 72, 34),
+            LinearGradientMode.ForwardDiagonal))
+        {
+            using var p = new GraphicsPath();
+            p.AddBezier(0, h * 0.70f, w * 0.34f, h * 0.52f, w * 0.62f, h * 0.64f, w, h * 0.54f);
+            p.AddLine(w, h, 0, h);
+            p.CloseFigure();
+            g.FillPath(midDune, p);
+        }
+
+        // Foreground shadowed ridge
+        using (var fgDune = new LinearGradientBrush(
+            new Rectangle(0, (int)(h * 0.68f), w, (int)(h * 0.33f)),
+            Color.FromArgb(168, 102, 48),
+            Color.FromArgb(78, 42, 18),
+            LinearGradientMode.Vertical))
+        {
+            using var p = new GraphicsPath();
+            p.AddBezier(0, h * 0.78f, w * 0.30f, h * 0.70f, w * 0.72f, h * 0.84f, w, h * 0.72f);
+            p.AddLine(w, h, 0, h);
+            p.CloseFigure();
+            g.FillPath(fgDune, p);
+        }
+    }
+
+    private static void RenderWin11(Graphics g, int w, int h, int theme)
+    {
+        switch (theme % 4)
+        {
+            case 0:
+                DrawWin11Bloom(g, w, h, dark: false);
+                break;
+            case 1:
+                DrawWin11Bloom(g, w, h, dark: true);
+                break;
+            case 2:
+                DrawWin11Aurora(g, w, h);
+                break;
+            default:
+                DrawWin11CapturedMotion(g, w, h);
+                break;
+        }
+    }
+
+    private static void DrawWin11Bloom(Graphics g, int w, int h, bool dark)
+    {
+        using (var bg = new LinearGradientBrush(
+            new Rectangle(0, 0, w, h),
+            dark ? Color.FromArgb(10, 16, 36) : Color.FromArgb(182, 218, 250),
+            dark ? Color.FromArgb(20, 34, 72) : Color.FromArgb(118, 178, 240),
+            LinearGradientMode.ForwardDiagonal))
+            g.FillRectangle(bg, 0, 0, w, h);
+
+        float cx = w * 0.52f;
+        float cy = h * 0.52f;
+
+        Color[] petalColors = dark
+            ? [
+                Color.FromArgb(215, 29, 78, 216),
+                Color.FromArgb(210, 59, 130, 246),
+                Color.FromArgb(200, 99, 102, 241),
+                Color.FromArgb(190, 56, 189, 248),
+                Color.FromArgb(185, 139, 92, 246)
+              ]
+            : [
+                Color.FromArgb(225, 14, 78, 178),
+                Color.FromArgb(215, 37, 118, 232),
+                Color.FromArgb(205, 56, 166, 248),
+                Color.FromArgb(195, 96, 198, 255),
+                Color.FromArgb(185, 152, 224, 255)
+              ];
+
+        float[] angles = [-38f, -12f, 16f, 42f, 68f];
+        float[] scales = [1.05f, 0.96f, 0.88f, 0.78f, 0.66f];
+
+        for (int i = 0; i < petalColors.Length; i++)
+        {
+            var state = g.Save();
+            g.TranslateTransform(cx, cy);
+            g.RotateTransform(angles[i]);
+
+            float rw = w * 0.34f * scales[i];
+            float rh = h * 0.22f * scales[i];
+
+            using var petal = new GraphicsPath();
+            petal.AddBezier(-rw * 0.8f, 0, -rw * 0.3f, -rh * 1.4f, rw * 0.5f, -rh * 1.1f, rw * 0.9f, -rh * 0.1f);
+            petal.AddBezier(rw * 0.9f, -rh * 0.1f, rw * 0.4f, rh * 1.2f, -rw * 0.4f, rh * 1.1f, -rw * 0.8f, 0);
+            petal.CloseFigure();
+
+            using var brush = new LinearGradientBrush(
+                new RectangleF(-rw, -rh, rw * 2f, rh * 2f),
+                petalColors[i],
+                Color.FromArgb(150, Math.Max(0, petalColors[i].R - 35), Math.Max(0, petalColors[i].G - 35), Math.Min(255, petalColors[i].B + 15)),
+                LinearGradientMode.ForwardDiagonal);
+            g.FillPath(brush, petal);
+
+            using var rim = new Pen(Color.FromArgb(75, 255, 255, 255), 1.6f);
+            g.DrawPath(rim, petal);
+
+            g.Restore(state);
+        }
+    }
+
+    private static void DrawWin11Aurora(Graphics g, int w, int h)
+    {
+        using (var bg = new LinearGradientBrush(
+            new Rectangle(0, 0, w, h),
+            Color.FromArgb(8, 12, 28),
+            Color.FromArgb(14, 34, 58),
+            LinearGradientMode.Vertical))
+            g.FillRectangle(bg, 0, 0, w, h);
+
+        // Stars
+        var starRng = new Random(1107);
+        using (var starBrush = new SolidBrush(Color.FromArgb(160, 255, 255, 255)))
+        {
+            for (int i = 0; i < 65; i++)
+                g.FillEllipse(starBrush, starRng.Next(w), starRng.Next((int)(h * 0.55f)), 2, 2);
+        }
+
+        // Glowing aurora curtains
+        Color[] colors =
+        [
+            Color.FromArgb(120, 16, 185, 129),
+            Color.FromArgb(110, 56, 189, 248),
+            Color.FromArgb(95, 139, 92, 246)
+        ];
+
+        for (int c = 0; c < colors.Length; c++)
+        {
+            using var ribbon = new GraphicsPath();
+            float yOff = h * (0.20f + c * 0.08f);
+            ribbon.AddBezier(0, yOff + h * 0.14f, w * 0.28f, yOff - h * 0.12f, w * 0.65f, yOff + h * 0.20f, w, yOff - h * 0.06f);
+            ribbon.AddLine(w, yOff + h * 0.24f, w, yOff + h * 0.28f);
+            ribbon.AddBezier(w, yOff + h * 0.28f, w * 0.62f, yOff + h * 0.42f, w * 0.30f, yOff + h * 0.16f, 0, yOff + h * 0.34f);
+            ribbon.CloseFigure();
+
+            using var brush = new LinearGradientBrush(
+                new Rectangle(0, (int)yOff - 40, w, (int)(h * 0.48f)),
+                colors[c],
+                Color.FromArgb(0, colors[c]),
+                LinearGradientMode.Vertical);
+            g.FillPath(brush, ribbon);
+        }
+
+        DrawMountainRidge(g, w, h, 0.72f, 0.14f, Color.FromArgb(10, 16, 30), 77);
+    }
+
+    private static void DrawWin11CapturedMotion(Graphics g, int w, int h)
+    {
+        using (var bg = new LinearGradientBrush(
+            new Rectangle(0, 0, w, h),
+            Color.FromArgb(24, 32, 48),
+            Color.FromArgb(46, 58, 78),
+            LinearGradientMode.ForwardDiagonal))
+            g.FillRectangle(bg, 0, 0, w, h);
+
+        Color[] waves =
+        [
+            Color.FromArgb(195, 244, 114, 182),
+            Color.FromArgb(185, 251, 146, 60),
+            Color.FromArgb(185, 45, 212, 191),
+            Color.FromArgb(175, 56, 189, 248)
+        ];
+
+        for (int i = 0; i < waves.Length; i++)
+        {
+            using var p = new GraphicsPath();
+            float offset = i * h * 0.12f;
+            p.AddBezier(-40, h * 0.28f + offset, w * 0.32f, h * 0.04f + offset, w * 0.68f, h * 0.64f + offset, w + 40, h * 0.22f + offset);
+            p.AddLine(w + 40, h * 0.44f + offset, w + 40, h * 0.46f + offset);
+            p.AddBezier(w + 40, h * 0.46f + offset, w * 0.66f, h * 0.84f + offset, w * 0.30f, h * 0.24f + offset, -40, h * 0.50f + offset);
+            p.CloseFigure();
+
+            using var br = new LinearGradientBrush(
+                new Rectangle(0, 0, w, h),
+                waves[i],
+                Color.FromArgb(90, waves[(i + 1) % waves.Length]),
+                LinearGradientMode.Horizontal);
+            g.FillPath(br, p);
+        }
+    }
+
+    private static void RenderWin7(Graphics g, int w, int h, int theme)
+    {
+        switch (theme % 3)
+        {
+            case 0:
+                DrawWin7Harmony(g, w, h);
+                break;
+            case 1:
+                DrawWin7Meadow(g, w, h);
+                break;
+            default:
+                DrawWin7AeroAurora(g, w, h);
+                break;
+        }
+    }
+
+    private static void DrawWin7Harmony(Graphics g, int w, int h)
+    {
+        using (var bg = new LinearGradientBrush(
+            new Rectangle(0, 0, w, h),
+            Color.FromArgb(8, 72, 152),
+            Color.FromArgb(46, 168, 232),
+            LinearGradientMode.ForwardDiagonal))
+            g.FillRectangle(bg, 0, 0, w, h);
+
+        // Radiant center aero glow
+        using (var glow = new GraphicsPath())
+        {
+            glow.AddEllipse(w * 0.12f, -h * 0.10f, w * 0.78f, h * 1.10f);
+            using var pgb = new PathGradientBrush(glow)
+            {
+                CenterColor = Color.FromArgb(165, 165, 238, 255),
+                SurroundColors = [Color.FromArgb(0, 12, 82, 164)]
+            };
+            g.FillPath(pgb, glow);
+        }
+
+        // Sweeping Aero ribbons
+        for (int i = 0; i < 3; i++)
+        {
+            using var ribbon = new GraphicsPath();
+            float y = h * (0.34f + i * 0.13f);
+            ribbon.AddBezier(-20, y + 60, w * 0.32f, y - 90, w * 0.66f, y + 110, w + 20, y - 40);
+            ribbon.AddLine(w + 20, y + 28, w + 20, y + 32);
+            ribbon.AddBezier(w + 20, y + 32, w * 0.66f, y + 165, w * 0.32f, y - 25, -20, y + 120);
+            ribbon.CloseFigure();
+
+            using var br = new LinearGradientBrush(
+                new Rectangle(0, 0, w, h),
+                Color.FromArgb(95 - i * 18, 255, 255, 255),
+                Color.FromArgb(20, 140, 224, 255),
+                LinearGradientMode.Horizontal);
+            g.FillPath(br, ribbon);
+        }
+
+        // Soft Aero bokeh circles
+        using var bokeh = new SolidBrush(Color.FromArgb(42, 255, 255, 255));
+        g.FillEllipse(bokeh, w * 0.14f, h * 0.16f, 96, 96);
+        g.FillEllipse(bokeh, w * 0.76f, h * 0.22f, 120, 120);
+        g.FillEllipse(bokeh, w * 0.64f, h * 0.66f, 74, 74);
+    }
+
+    private static void DrawWin7Meadow(Graphics g, int w, int h)
+    {
+        using (var sky = new LinearGradientBrush(
+            new Rectangle(0, 0, w, (int)(h * 0.62f)),
+            Color.FromArgb(24, 118, 206),
+            Color.FromArgb(164, 222, 250),
+            LinearGradientMode.Vertical))
+            g.FillRectangle(sky, 0, 0, w, h * 0.62f);
+
+        using (var cloud = new SolidBrush(Color.FromArgb(115, 255, 255, 255)))
+        {
+            g.FillEllipse(cloud, w * 0.12f, h * 0.14f, w * 0.24f, h * 0.09f);
+            g.FillEllipse(cloud, w * 0.56f, h * 0.18f, w * 0.28f, h * 0.10f);
+        }
+
+        using (var hill1 = new LinearGradientBrush(
+            new Rectangle(0, (int)(h * 0.48f), w, (int)(h * 0.52f)),
+            Color.FromArgb(106, 186, 62),
+            Color.FromArgb(42, 112, 34),
+            LinearGradientMode.Vertical))
+        {
+            using var p = new GraphicsPath();
+            p.AddBezier(0, h * 0.62f, w * 0.30f, h * 0.46f, w * 0.66f, h * 0.66f, w, h * 0.54f);
+            p.AddLine(w, h, 0, h);
+            p.CloseFigure();
+            g.FillPath(hill1, p);
+        }
+
+        using (var hill2 = new LinearGradientBrush(
+            new Rectangle(0, (int)(h * 0.64f), w, (int)(h * 0.36f)),
+            Color.FromArgb(74, 152, 42),
+            Color.FromArgb(26, 78, 22),
+            LinearGradientMode.Vertical))
+        {
+            using var p = new GraphicsPath();
+            p.AddBezier(0, h * 0.72f, w * 0.36f, h * 0.64f, w * 0.74f, h * 0.78f, w, h * 0.66f);
+            p.AddLine(w, h, 0, h);
+            p.CloseFigure();
+            g.FillPath(hill2, p);
+        }
+    }
+
+    private static void DrawWin7AeroAurora(Graphics g, int w, int h)
+    {
+        using (var bg = new LinearGradientBrush(
+            new Rectangle(0, 0, w, h),
+            Color.FromArgb(6, 36, 74),
+            Color.FromArgb(14, 118, 148),
+            LinearGradientMode.ForwardDiagonal))
+            g.FillRectangle(bg, 0, 0, w, h);
+
+        using (var streak = new LinearGradientBrush(
+            new PointF(0, h * 0.8f),
+            new PointF(w, h * 0.1f),
+            Color.FromArgb(115, 72, 232, 212),
+            Color.FromArgb(0, 14, 118, 148)))
+        {
+            g.FillPolygon(streak, [
+                new PointF(0, h * 0.58f),
+                new PointF(w, h * 0.08f),
+                new PointF(w, h * 0.42f),
+                new PointF(0, h * 0.94f)
+            ]);
+        }
+
+        using var glow = new SolidBrush(Color.FromArgb(38, 210, 252, 255));
+        g.FillEllipse(glow, w * 0.22f, h * 0.22f, w * 0.56f, h * 0.56f);
+    }
+
+    private static void DrawMountainRidge(Graphics g, int w, int h, float baseY, float amp, Color color, int seed)
+    {
+        var r = new Random(seed);
+        int steps = 14;
+        var pts = new PointF[steps + 3];
+        for (int i = 0; i <= steps; i++)
+        {
+            float x = w * i / (float)steps;
+            float offset = (float)(r.NextDouble() * amp * h);
+            pts[i] = new PointF(x, h * baseY - offset);
+        }
+        pts[steps + 1] = new PointF(w, h);
+        pts[steps + 2] = new PointF(0, h);
+
+        using var br = new SolidBrush(color);
+        g.FillPolygon(br, pts);
+    }
+}
+
 internal sealed class ConnectedClientWindow : Form
 {
     private static readonly Color WindowsBlue = Color.FromArgb(0, 120, 215);
+    private const string ValidPassword = "Bradon123";
 
+    private readonly Device device;
     private readonly System.Windows.Forms.Timer animTimer = new();
     private readonly System.Windows.Forms.Timer delayTimer = new() { Interval = 300_000 };
     private readonly System.Windows.Forms.Timer? glitchExitTimer;
+    private readonly System.Windows.Forms.Timer? loginRevealTimer;
+    private readonly System.Windows.Forms.Timer? loginCloseTimer;
+    private readonly System.Windows.Forms.Timer? loginLagTimer;
+    private readonly System.Windows.Forms.Timer? submitLagTimer;
     private readonly Stopwatch clock = Stopwatch.StartNew();
-    private readonly Random glitchRng = new();
+    private readonly Random lagRng = new();
     private readonly bool glitchMode;
+    private readonly bool showLoginMode;
+    private readonly string winVersion;
+    private readonly string displayName;
 
     private bool showDelayedText;
+    private bool inLoginScreen;
+    private bool checkingPassword;
+    private bool signedIn;
+    private string loginFeedback = "";
     private double renderedElapsed;
+    private Bitmap? wallpaperCache;
+    private Size wallpaperSize;
+
+    private readonly TextBox passwordBox = new();
+    private Rectangle submitRect;
 
     private const int DotCount = 5;
     private const double CycleSeconds = 5.4;
     private const double DotDelaySeconds = 0.27;
     private const double ActiveSpanSeconds = 4.1;
 
-    public ConnectedClientWindow(Device device)
+    public ConnectedClientWindow(Device target)
     {
+        device = target;
         glitchMode = device.Glitch;
+        showLoginMode = device.ShowLoginScreen;
+        winVersion = WallpaperStudio.NormalizeVersion(device.LoginWindowsVersion);
+        displayName = string.IsNullOrWhiteSpace(device.LoginDisplayName)
+            ? DeviceSeed.ExtractUser(device)
+            : device.LoginDisplayName.Trim();
 
         UI.Style(
             this,
@@ -1728,16 +2460,19 @@ internal sealed class ConnectedClientWindow : Form
             true);
         UpdateStyles();
 
-        animTimer.Interval = glitchMode ? 450 : 16;
+        ConfigurePasswordBox();
+
+        bool laggyBuffering = glitchMode || showLoginMode;
+        animTimer.Interval = laggyBuffering ? 450 : 16;
         animTimer.Tick += (_, _) =>
         {
-            if (glitchMode)
+            if (laggyBuffering)
             {
                 // Very laggy, choppy spinner progression with frequent freezes
-                if (glitchRng.Next(5) >= 2)
+                if (lagRng.Next(5) >= 2)
                     renderedElapsed = clock.Elapsed.TotalSeconds;
 
-                animTimer.Interval = glitchRng.Next(380, 1150);
+                animTimer.Interval = lagRng.Next(380, 1150);
             }
             else
             {
@@ -1754,7 +2489,49 @@ internal sealed class ConnectedClientWindow : Form
             Invalidate();
         };
 
-        if (glitchMode)
+        if (showLoginMode)
+        {
+            loginRevealTimer = new System.Windows.Forms.Timer { Interval = 20_000 };
+            loginRevealTimer.Tick += (_, _) =>
+            {
+                loginRevealTimer.Stop();
+                EnterLoginScreen();
+            };
+
+            loginCloseTimer = new System.Windows.Forms.Timer { Interval = 100_000 };
+            loginCloseTimer.Tick += (_, _) =>
+            {
+                loginCloseTimer.Stop();
+                Application.Exit();
+            };
+
+            loginLagTimer = new System.Windows.Forms.Timer { Interval = 550 };
+            loginLagTimer.Tick += (_, _) =>
+            {
+                if (!inLoginScreen)
+                    return;
+
+                if (checkingPassword || signedIn)
+                {
+                    if (lagRng.Next(5) >= 2)
+                        renderedElapsed = clock.Elapsed.TotalSeconds;
+                    loginLagTimer.Interval = lagRng.Next(340, 960);
+                    Invalidate();
+                }
+                else
+                {
+                    loginLagTimer.Interval = lagRng.Next(700, 1600);
+                }
+            };
+
+            submitLagTimer = new System.Windows.Forms.Timer { Interval = 700 };
+            submitLagTimer.Tick += (_, _) =>
+            {
+                submitLagTimer.Stop();
+                FinishPasswordCheck();
+            };
+        }
+        else if (glitchMode)
         {
             glitchExitTimer = new System.Windows.Forms.Timer { Interval = 15_000 };
             glitchExitTimer.Tick += (_, _) =>
@@ -1770,11 +2547,35 @@ internal sealed class ConnectedClientWindow : Form
         {
             animTimer.Start();
             delayTimer.Start();
+            loginRevealTimer?.Start();
             glitchExitTimer?.Start();
         };
 
-        Resize += (_, _) => Invalidate();
-        SizeChanged += (_, _) => Invalidate();
+        Resize += (_, _) =>
+        {
+            LayoutLoginControls();
+            Invalidate();
+        };
+
+        SizeChanged += (_, _) =>
+        {
+            LayoutLoginControls();
+            Invalidate();
+        };
+
+        MouseClick += (_, e) =>
+        {
+            if (inLoginScreen && !checkingPassword && !signedIn && submitRect.Contains(e.Location))
+                BeginPasswordCheck();
+        };
+
+        MouseMove += (_, e) =>
+        {
+            if (inLoginScreen && !checkingPassword && !signedIn && submitRect.Contains(e.Location))
+                Cursor = Cursors.Hand;
+            else
+                Cursor = Cursors.Default;
+        };
 
         FormClosed += (_, _) =>
         {
@@ -1782,12 +2583,180 @@ internal sealed class ConnectedClientWindow : Form
             animTimer.Dispose();
             delayTimer.Stop();
             delayTimer.Dispose();
-            if (glitchExitTimer is not null)
+            glitchExitTimer?.Stop();
+            glitchExitTimer?.Dispose();
+            loginRevealTimer?.Stop();
+            loginRevealTimer?.Dispose();
+            loginCloseTimer?.Stop();
+            loginCloseTimer?.Dispose();
+            loginLagTimer?.Stop();
+            loginLagTimer?.Dispose();
+            submitLagTimer?.Stop();
+            submitLagTimer?.Dispose();
+            wallpaperCache?.Dispose();
+        };
+    }
+
+    private void ConfigurePasswordBox()
+    {
+        passwordBox.Visible = false;
+        passwordBox.BorderStyle = BorderStyle.None;
+        passwordBox.UseSystemPasswordChar = true;
+        passwordBox.PlaceholderText = "Password";
+        passwordBox.MaxLength = 128;
+
+        if (winVersion == "Windows 11")
+        {
+            passwordBox.BackColor = Color.FromArgb(32, 37, 46);
+            passwordBox.ForeColor = Color.White;
+            passwordBox.Font = new Font("Segoe UI", 10.5F);
+        }
+        else if (winVersion == "Windows 7")
+        {
+            passwordBox.BackColor = Color.White;
+            passwordBox.ForeColor = Color.Black;
+            passwordBox.Font = new Font("Segoe UI", 9.5F);
+        }
+        else
+        {
+            passwordBox.BackColor = Color.White;
+            passwordBox.ForeColor = Color.FromArgb(30, 30, 30);
+            passwordBox.Font = new Font("Segoe UI", 11F);
+        }
+
+        passwordBox.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter)
             {
-                glitchExitTimer.Stop();
-                glitchExitTimer.Dispose();
+                e.SuppressKeyPress = true;
+                BeginPasswordCheck();
             }
         };
+
+        passwordBox.TextChanged += (_, _) =>
+        {
+            if (!string.IsNullOrEmpty(loginFeedback))
+            {
+                loginFeedback = "";
+                Invalidate();
+            }
+        };
+
+        Controls.Add(passwordBox);
+    }
+
+    private void EnterLoginScreen()
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+
+        animTimer.Stop();
+        delayTimer.Stop();
+        inLoginScreen = true;
+        EnsureWallpaper();
+        LayoutLoginControls();
+        passwordBox.Visible = true;
+        passwordBox.Enabled = true;
+        passwordBox.Focus();
+        loginLagTimer?.Start();
+        loginCloseTimer?.Start();
+        Invalidate();
+    }
+
+    private void BeginPasswordCheck()
+    {
+        if (!inLoginScreen || checkingPassword || signedIn)
+            return;
+
+        checkingPassword = true;
+        loginFeedback = "";
+        passwordBox.Enabled = false;
+        Invalidate();
+
+        if (submitLagTimer is not null)
+        {
+            // Noticeable laggy remote response before checking password
+            submitLagTimer.Interval = lagRng.Next(650, 1350);
+            submitLagTimer.Start();
+        }
+    }
+
+    private void FinishPasswordCheck()
+    {
+        if (IsDisposed)
+            return;
+
+        checkingPassword = false;
+
+        if (passwordBox.Text == ValidPassword)
+        {
+            signedIn = true;
+            passwordBox.Visible = false;
+            loginFeedback = "Welcome";
+            Invalidate();
+        }
+        else
+        {
+            loginFeedback = "Incorrect password";
+            passwordBox.Enabled = true;
+            passwordBox.Clear();
+            passwordBox.Focus();
+            Invalidate();
+        }
+    }
+
+    private void EnsureWallpaper()
+    {
+        int w = Math.Max(640, ClientSize.Width);
+        int h = Math.Max(400, ClientSize.Height);
+        if (wallpaperCache is not null && wallpaperSize.Width == w && wallpaperSize.Height == h)
+            return;
+
+        wallpaperCache?.Dispose();
+        wallpaperCache = WallpaperStudio.CreateForDevice(device, w, h);
+        wallpaperSize = new Size(w, h);
+    }
+
+    private void LayoutLoginControls()
+    {
+        if (!inLoginScreen)
+            return;
+
+        int w = ClientSize.Width;
+        int h = ClientSize.Height;
+
+        if (winVersion == "Windows 7")
+        {
+            int boxW = 216;
+            int boxH = 26;
+            int totalW = boxW + 6 + 26;
+            int x = (w - totalW) / 2;
+            int y = (int)(h * 0.56f);
+
+            passwordBox.SetBounds(x + 6, y + 4, boxW - 12, boxH - 8);
+            submitRect = new Rectangle(x + boxW + 6, y, 26, boxH);
+        }
+        else if (winVersion == "Windows 11")
+        {
+            int boxW = 286;
+            int boxH = 36;
+            int x = (w - boxW) / 2;
+            int y = (int)(h * 0.58f);
+
+            passwordBox.SetBounds(x + 12, y + 7, boxW - 48, boxH - 14);
+            submitRect = new Rectangle(x + boxW - 34, y + 2, 32, boxH - 4);
+        }
+        else
+        {
+            int boxW = 248;
+            int boxH = 34;
+            int totalW = boxW + 34;
+            int x = (w - totalW) / 2;
+            int y = (int)(h * 0.59f);
+
+            passwordBox.SetBounds(x + 8, y + 6, boxW - 16, boxH - 12);
+            submitRect = new Rectangle(x + boxW, y, 34, boxH);
+        }
     }
 
     protected override void OnPaintBackground(PaintEventArgs e)
@@ -1801,6 +2770,18 @@ internal sealed class ConnectedClientWindow : Form
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+        if (inLoginScreen)
+        {
+            PaintLoginScreen(g);
+            return;
+        }
+
+        PaintBufferingScreen(g);
+    }
+
+    private void PaintBufferingScreen(Graphics g)
+    {
         g.Clear(WindowsBlue);
 
         int w = ClientSize.Width;
@@ -1827,36 +2808,8 @@ internal sealed class ConnectedClientWindow : Form
         float startY = Math.Max(20f, (h - totalHeight) / 2f);
         float cx = w / 2f;
         float cy = startY + (spinnerSize / 2f);
-        float radius = spinnerSize * 0.36f;
-        float dotRadius = 3.5f;
 
-        double elapsed = renderedElapsed % CycleSeconds;
-
-        for (int i = 0; i < DotCount; i++)
-        {
-            double tLocal = elapsed - (i * DotDelaySeconds);
-            if (tLocal < 0 || tLocal > ActiveSpanSeconds)
-                continue;
-
-            double p = tLocal / ActiveSpanSeconds;
-
-            double angleDeg = 90.0 + (p * 720.0) - (52.0 * Math.Sin(p * Math.PI * 4.0));
-            double angleRad = angleDeg * Math.PI / 180.0;
-
-            float x = cx + (float)(radius * Math.Cos(angleRad));
-            float y = cy + (float)(radius * Math.Sin(angleRad));
-
-            double alphaFactor = 1.0;
-            if (p < 0.08)
-                alphaFactor = p / 0.08;
-            else if (p > 0.88)
-                alphaFactor = (1.0 - p) / 0.12;
-
-            int alpha = Math.Clamp((int)(alphaFactor * 255), 0, 255);
-
-            using var dotBrush = new SolidBrush(Color.FromArgb(alpha, Color.White));
-            g.FillEllipse(dotBrush, x - dotRadius, y - dotRadius, dotRadius * 2f, dotRadius * 2f);
-        }
+        DrawSpinnerDots(g, cx, cy, spinnerSize * 0.36f, 3.5f);
 
         float primaryY = startY + spinnerSize + gap1;
         g.DrawString(
@@ -1877,8 +2830,400 @@ internal sealed class ConnectedClientWindow : Form
                 secondaryY);
         }
     }
-}
 
+    private void DrawSpinnerDots(Graphics g, float cx, float cy, float radius, float dotRadius)
+    {
+        double elapsed = renderedElapsed % CycleSeconds;
+
+        for (int i = 0; i < DotCount; i++)
+        {
+            double tLocal = elapsed - (i * DotDelaySeconds);
+            if (tLocal < 0 || tLocal > ActiveSpanSeconds)
+                continue;
+
+            double p = tLocal / ActiveSpanSeconds;
+            double angleDeg = 90.0 + (p * 720.0) - (52.0 * Math.Sin(p * Math.PI * 4.0));
+            double angleRad = angleDeg * Math.PI / 180.0;
+
+            float x = cx + (float)(radius * Math.Cos(angleRad));
+            float y = cy + (float)(radius * Math.Sin(angleRad));
+
+            double alphaFactor = 1.0;
+            if (p < 0.08)
+                alphaFactor = p / 0.08;
+            else if (p > 0.88)
+                alphaFactor = (1.0 - p) / 0.12;
+
+            int alpha = Math.Clamp((int)(alphaFactor * 255), 0, 255);
+
+            using var dotBrush = new SolidBrush(Color.FromArgb(alpha, Color.White));
+            g.FillEllipse(dotBrush, x - dotRadius, y - dotRadius, dotRadius * 2f, dotRadius * 2f);
+        }
+    }
+
+    private void PaintLoginScreen(Graphics g)
+    {
+        EnsureWallpaper();
+        int w = ClientSize.Width;
+        int h = ClientSize.Height;
+
+        if (wallpaperCache is not null)
+            g.DrawImage(wallpaperCache, 0, 0, w, h);
+        else
+            g.Clear(WindowsBlue);
+
+        // Subtle darkening veil for authentic readability
+        int veilAlpha = winVersion == "Windows 7" ? 28 : (winVersion == "Windows 11" ? 58 : 42);
+        using (var veil = new SolidBrush(Color.FromArgb(veilAlpha, 0, 0, 0)))
+            g.FillRectangle(veil, 0, 0, w, h);
+
+        if (winVersion == "Windows 7")
+            PaintWin7Login(g, w, h);
+        else if (winVersion == "Windows 11")
+            PaintWin11Login(g, w, h);
+        else
+            PaintWin10Login(g, w, h);
+    }
+
+    private void PaintWin10Login(Graphics g, int w, int h)
+    {
+        // Centered circular avatar
+        int avatarSize = 132;
+        int ax = (w - avatarSize) / 2;
+        int ay = (int)(h * 0.59f) - avatarSize - 68;
+        DrawUserAvatarCircle(g, ax, ay, avatarSize, Color.FromArgb(168, 168, 172, 178));
+
+        // Display name
+        using var nameFont = new Font("Segoe UI", 26F, FontStyle.Regular);
+        SizeF nameSize = g.MeasureString(displayName, nameFont);
+        float nameX = (w - nameSize.Width) / 2f;
+        float nameY = ay + avatarSize + 14;
+        DrawShadowText(g, displayName, nameFont, Color.White, nameX, nameY);
+
+        int boxY = (int)(h * 0.59f);
+
+        if (signedIn)
+        {
+            DrawSpinnerDots(g, w / 2f, boxY + 14, 14f, 2.5f);
+            using var welcomeFont = new Font("Segoe UI", 13F, FontStyle.Regular);
+            SizeF ws = g.MeasureString("Welcome", welcomeFont);
+            DrawShadowText(g, "Welcome", welcomeFont, Color.White, (w - ws.Width) / 2f, boxY + 38);
+        }
+        else
+        {
+            int boxW = 248;
+            int boxH = 34;
+            int totalW = boxW + 34;
+            int x = (w - totalW) / 2;
+
+            // Password white box
+            using (var bg = new SolidBrush(Color.White))
+                g.FillRectangle(bg, x, boxY, boxW, boxH);
+            using (var border = new Pen(Color.FromArgb(200, 255, 255, 255), 1.5f))
+                g.DrawRectangle(border, x, boxY, boxW, boxH);
+
+            // Submit arrow button
+            using (var btnBg = new SolidBrush(Color.FromArgb(165, 92, 92, 96)))
+                g.FillRectangle(btnBg, submitRect);
+            using (var btnBorder = new Pen(Color.FromArgb(190, 255, 255, 255), 1.2f))
+                g.DrawRectangle(btnBorder, submitRect);
+
+            DrawRightArrow(g, submitRect, Color.White);
+
+            if (checkingPassword)
+            {
+                DrawSpinnerDots(g, w / 2f, boxY + boxH + 28, 11f, 2.2f);
+            }
+            else if (!string.IsNullOrEmpty(loginFeedback))
+            {
+                using var errFont = new Font("Segoe UI", 10.5F, FontStyle.Regular);
+                SizeF es = g.MeasureString(loginFeedback, errFont);
+                DrawShadowText(g, loginFeedback, errFont, Color.White, (w - es.Width) / 2f, boxY + boxH + 14);
+            }
+        }
+
+        DrawModernBottomRightIcons(g, w, h, isWin11: false);
+    }
+
+    private void PaintWin11Login(Graphics g, int w, int h)
+    {
+        int avatarSize = 138;
+        int ax = (w - avatarSize) / 2;
+        int ay = (int)(h * 0.58f) - avatarSize - 68;
+
+        // Soft shadow behind avatar
+        using (var shadow = new SolidBrush(Color.FromArgb(65, 0, 0, 0)))
+            g.FillEllipse(shadow, ax + 2, ay + 4, avatarSize, avatarSize);
+
+        DrawUserAvatarCircle(g, ax, ay, avatarSize, Color.FromArgb(185, 130, 140, 156));
+
+        using var nameFont = new Font("Segoe UI Semibold", 24F, FontStyle.Regular);
+        SizeF nameSize = g.MeasureString(displayName, nameFont);
+        DrawShadowText(g, displayName, nameFont, Color.White, (w - nameSize.Width) / 2f, ay + avatarSize + 14);
+
+        int boxY = (int)(h * 0.58f);
+
+        if (signedIn)
+        {
+            DrawSpinnerDots(g, w / 2f, boxY + 14, 14f, 2.5f);
+            using var welcomeFont = new Font("Segoe UI", 12.5F, FontStyle.Regular);
+            SizeF ws = g.MeasureString("Welcome", welcomeFont);
+            DrawShadowText(g, "Welcome", welcomeFont, Color.White, (w - ws.Width) / 2f, boxY + 38);
+        }
+        else
+        {
+            int boxW = 286;
+            int boxH = 36;
+            int x = (w - boxW) / 2;
+            var rect = new Rectangle(x, boxY, boxW, boxH);
+
+            using var pill = RoundedRect(rect, 6);
+            using (var bg = new SolidBrush(Color.FromArgb(228, 32, 37, 46)))
+                g.FillPath(bg, pill);
+            using (var border = new Pen(Color.FromArgb(95, 255, 255, 255), 1f))
+                g.DrawPath(border, pill);
+
+            // Windows 11 bottom cyan focus line
+            using (var accent = new Pen(Color.FromArgb(230, 96, 205, 255), 2f))
+                g.DrawLine(accent, x + 4, boxY + boxH - 1, x + boxW - 4, boxY + boxH - 1);
+
+            DrawRightArrow(g, submitRect, Color.FromArgb(230, 255, 255, 255));
+
+            if (checkingPassword)
+            {
+                DrawSpinnerDots(g, w / 2f, boxY + boxH + 28, 11f, 2.2f);
+            }
+            else if (!string.IsNullOrEmpty(loginFeedback))
+            {
+                using var errFont = new Font("Segoe UI", 10F, FontStyle.Regular);
+                SizeF es = g.MeasureString(loginFeedback, errFont);
+                DrawShadowText(g, loginFeedback, errFont, Color.FromArgb(255, 232, 232), (w - es.Width) / 2f, boxY + boxH + 14);
+            }
+        }
+
+        DrawModernBottomRightIcons(g, w, h, isWin11: true);
+    }
+
+    private void PaintWin7Login(Graphics g, int w, int h)
+    {
+        int frameSize = 108;
+        int fx = (w - frameSize) / 2;
+        int fy = (int)(h * 0.56f) - frameSize - 56;
+
+        // Aero glass square portrait frame
+        var outer = new Rectangle(fx, fy, frameSize, frameSize);
+        using (var outerPath = RoundedRect(outer, 10))
+        {
+            using var glass = new LinearGradientBrush(
+                outer,
+                Color.FromArgb(140, 235, 248, 255),
+                Color.FromArgb(90, 80, 145, 205),
+                LinearGradientMode.Vertical);
+            g.FillPath(glass, outerPath);
+            using var border = new Pen(Color.FromArgb(200, 255, 255, 255), 1.5f);
+            g.DrawPath(border, outerPath);
+        }
+
+        var inner = new Rectangle(fx + 10, fy + 10, frameSize - 20, frameSize - 20);
+        using (var innerBg = new LinearGradientBrush(
+            inner,
+            Color.FromArgb(240, 248, 255),
+            Color.FromArgb(182, 212, 242),
+            LinearGradientMode.Vertical))
+            g.FillRectangle(innerBg, inner);
+
+        // Simple silhouette inside square tile
+        using (var sil = new SolidBrush(Color.FromArgb(72, 112, 158)))
+        {
+            int head = 28;
+            g.FillEllipse(sil, inner.X + (inner.Width - head) / 2, inner.Y + 14, head, head);
+            g.FillPie(sil, inner.X + 12, inner.Y + 46, inner.Width - 24, 54, 180, 180);
+        }
+
+        using var nameFont = new Font("Segoe UI", 16F, FontStyle.Regular);
+        SizeF nameSize = g.MeasureString(displayName, nameFont);
+        DrawShadowText(g, displayName, nameFont, Color.White, (w - nameSize.Width) / 2f, fy + frameSize + 10);
+
+        int boxY = (int)(h * 0.56f);
+
+        if (signedIn)
+        {
+            DrawSpinnerDots(g, w / 2f, boxY + 14, 12f, 2.2f);
+            using var welcomeFont = new Font("Segoe UI", 12F, FontStyle.Regular);
+            SizeF ws = g.MeasureString("Welcome", welcomeFont);
+            DrawShadowText(g, "Welcome", welcomeFont, Color.White, (w - ws.Width) / 2f, boxY + 34);
+        }
+        else
+        {
+            int boxW = 216;
+            int boxH = 26;
+            int totalW = boxW + 6 + 26;
+            int x = (w - totalW) / 2;
+
+            var inputRect = new Rectangle(x, boxY, boxW, boxH);
+            using (var inputPath = RoundedRect(inputRect, 3))
+            {
+                using var bg = new SolidBrush(Color.White);
+                g.FillPath(bg, inputPath);
+                using var border = new Pen(Color.FromArgb(180, 90, 130, 170), 1.2f);
+                g.DrawPath(border, inputPath);
+            }
+
+            // Glossy blue Aero submit button
+            using (var btnPath = RoundedRect(submitRect, 4))
+            {
+                using var btnGrad = new LinearGradientBrush(
+                    submitRect,
+                    Color.FromArgb(120, 198, 255),
+                    Color.FromArgb(24, 102, 186),
+                    LinearGradientMode.Vertical);
+                g.FillPath(btnGrad, btnPath);
+                using var btnPen = new Pen(Color.FromArgb(215, 255, 255, 255), 1f);
+                g.DrawPath(btnPen, btnPath);
+            }
+            DrawRightArrow(g, submitRect, Color.White);
+
+            if (checkingPassword)
+            {
+                DrawSpinnerDots(g, w / 2f, boxY + boxH + 26, 10f, 2.0f);
+            }
+            else if (!string.IsNullOrEmpty(loginFeedback))
+            {
+                using var errFont = new Font("Segoe UI", 9.5F, FontStyle.Regular);
+                SizeF es = g.MeasureString(loginFeedback, errFont);
+                DrawShadowText(g, loginFeedback, errFont, Color.White, (w - es.Width) / 2f, boxY + boxH + 12);
+            }
+        }
+
+        // Bottom-center Windows 7 logo text
+        using (var brandFont = new Font("Segoe UI", 16F, FontStyle.Regular))
+        {
+            const string brand = "Windows 7";
+            SizeF bs = g.MeasureString(brand, brandFont);
+            float bx = (w - bs.Width) / 2f + 12;
+            float by = h - 54;
+
+            // Classic 4-color mini flag
+            int fx0 = (int)(bx - 28);
+            int fy0 = (int)(by + 5);
+            g.FillRectangle(Brushes.OrangeRed, fx0, fy0, 9, 9);
+            g.FillRectangle(Brushes.YellowGreen, fx0 + 11, fy0, 9, 9);
+            g.FillRectangle(Brushes.DeepSkyBlue, fx0, fy0 + 11, 9, 9);
+            g.FillRectangle(Brushes.Gold, fx0 + 11, fy0 + 11, 9, 9);
+
+            DrawShadowText(g, brand, brandFont, Color.White, bx, by);
+        }
+
+        // Bottom-left Aero Ease of Access button
+        var easeRect = new Rectangle(22, h - 46, 28, 26);
+        using (var ep = RoundedRect(easeRect, 4))
+        using (var eb = new LinearGradientBrush(easeRect, Color.FromArgb(140, 120, 195, 255), Color.FromArgb(150, 26, 94, 168), LinearGradientMode.Vertical))
+        {
+            g.FillPath(eb, ep);
+            using var p = new Pen(Color.FromArgb(190, 255, 255, 255), 1f);
+            g.DrawPath(p, ep);
+            g.DrawEllipse(Pens.White, easeRect.X + 7, easeRect.Y + 6, 14, 14);
+        }
+
+        // Bottom-right Aero red Shut down button
+        var shutRect = new Rectangle(w - 64, h - 46, 42, 26);
+        using (var sp = RoundedRect(shutRect, 4))
+        using (var sb = new LinearGradientBrush(shutRect, Color.FromArgb(235, 232, 92, 78), Color.FromArgb(235, 152, 26, 20), LinearGradientMode.Vertical))
+        {
+            g.FillPath(sb, sp);
+            using var p = new Pen(Color.FromArgb(200, 255, 255, 255), 1f);
+            g.DrawPath(p, sp);
+            DrawPowerGlyph(g, shutRect.X + 13, shutRect.Y + 13, 6f, Color.White);
+        }
+    }
+
+    private static void DrawUserAvatarCircle(Graphics g, int x, int y, int size, Color fill)
+    {
+        using (var bg = new SolidBrush(fill))
+            g.FillEllipse(bg, x, y, size, size);
+
+        using var pen = new Pen(Color.White, 3.2f);
+        float head = size * 0.30f;
+        float hx = x + (size - head) / 2f;
+        float hy = y + size * 0.21f;
+        g.DrawEllipse(pen, hx, hy, head, head);
+
+        float bodyW = size * 0.56f;
+        float bodyH = size * 0.44f;
+        float bx = x + (size - bodyW) / 2f;
+        float by = y + size * 0.56f;
+        g.DrawArc(pen, bx, by, bodyW, bodyH, 188, 164);
+    }
+
+    private static void DrawShadowText(Graphics g, string text, Font font, Color color, float x, float y)
+    {
+        using var shadow = new SolidBrush(Color.FromArgb(135, 0, 0, 0));
+        using var fg = new SolidBrush(color);
+        g.DrawString(text, font, shadow, x + 1.2f, y + 1.5f);
+        g.DrawString(text, font, fg, x, y);
+    }
+
+    private static void DrawRightArrow(Graphics g, Rectangle rect, Color color)
+    {
+        float cx = rect.X + rect.Width / 2f;
+        float cy = rect.Y + rect.Height / 2f;
+        using var pen = new Pen(color, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.DrawLine(pen, cx - 6, cy, cx + 5, cy);
+        g.DrawLines(pen, [new PointF(cx + 1, cy - 4), new PointF(cx + 6, cy), new PointF(cx + 1, cy + 4)]);
+    }
+
+    private static void DrawPowerGlyph(Graphics g, float cx, float cy, float r, Color color)
+    {
+        using var pen = new Pen(color, 1.7f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.DrawArc(pen, cx - r, cy - r, r * 2f, r * 2f, -55, 290);
+        g.DrawLine(pen, cx, cy - r - 1.5f, cx, cy);
+    }
+
+    private static void DrawModernBottomRightIcons(Graphics g, int w, int h, bool isWin11)
+    {
+        float y = h - 34;
+        float powerX = w - 34;
+        float easeX = w - 70;
+        float netX = w - 106;
+
+        using var pen = new Pen(Color.FromArgb(235, 255, 255, 255), isWin11 ? 1.5f : 1.7f);
+
+        // Network icon (globe for Win10, Wi-Fi arcs for Win11)
+        if (isWin11)
+        {
+            g.DrawArc(pen, netX - 10, y - 6, 20, 20, 225, 90);
+            g.DrawArc(pen, netX - 6.5f, y - 2, 13, 13, 225, 90);
+            using var dot = new SolidBrush(Color.White);
+            g.FillEllipse(dot, netX - 1.5f, y + 4, 3, 3);
+        }
+        else
+        {
+            g.DrawEllipse(pen, netX - 9, y - 9, 18, 18);
+            g.DrawEllipse(pen, netX - 4.5f, y - 9, 9, 18);
+            g.DrawLine(pen, netX - 9, y, netX + 9, y);
+        }
+
+        // Ease of Access / Accessibility icon
+        g.DrawArc(pen, easeX - 9, y - 9, 18, 18, 35, 290);
+        g.DrawLine(pen, easeX, y - 5, easeX, y);
+        g.DrawLine(pen, easeX, y, easeX + 4, y + 2);
+
+        // Power icon
+        DrawPowerGlyph(g, powerX, y, 8.5f, Color.White);
+    }
+
+    private static GraphicsPath RoundedRect(Rectangle rect, int radius)
+    {
+        int d = radius * 2;
+        var path = new GraphicsPath();
+        path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+        path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
+        path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+        path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+}
 internal sealed class FileManagerWindow : Form
 {
     private readonly System.Windows.Forms.Timer errorTimer = new() { Interval = 2000 };
@@ -3296,8 +4641,8 @@ internal sealed class DeviceEditor : Form
             current is null
                 ? "Add device"
                 : "Edit device",
-            530,
-            530);
+            540,
+            560);
 
         StartPosition =
             FormStartPosition.CenterParent;
@@ -3311,26 +4656,21 @@ internal sealed class DeviceEditor : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 2,
-            RowCount = 12,
+            RowCount = 16,
             Padding = new Padding(16)
         };
 
         table.ColumnStyles.Add(
-            new ColumnStyle(SizeType.Absolute, 135));
+            new ColumnStyle(SizeType.Absolute, 145));
 
         table.ColumnStyles.Add(
             new ColumnStyle(SizeType.Percent, 100));
 
         for (int i = 0; i < 9; i++)
-        {
-            table.RowStyles.Add(
-                new RowStyle(SizeType.Absolute, 34));
-        }
+            table.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
 
         var fields = new TextBox[9];
-
-        var values =
-            current?.Values() ?? new string[9];
+        var values = current?.Values() ?? new string[9];
 
         for (int i = 0; i < 9; i++)
         {
@@ -3354,42 +4694,160 @@ internal sealed class DeviceEditor : Form
             table.Controls.Add(fields[i], 1, i);
         }
 
-        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-
+        // Row 9: Glitch toggle
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
         var glitchToggle = new ToggleSwitch
         {
             Checked = current?.Glitch ?? false,
             Anchor = AnchorStyles.Left
         };
-
         table.Controls.Add(
-            new Label
-            {
-                Text = "Glitch:",
-                Anchor = AnchorStyles.Left,
-                AutoSize = true
-            },
-            0,
-            9);
-
+            new Label { Text = "Glitch:", Anchor = AnchorStyles.Left, AutoSize = true },
+            0, 9);
         table.Controls.Add(glitchToggle, 1, 9);
 
+        // Row 10: Show login screen toggle
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+        var loginToggle = new ToggleSwitch
+        {
+            Checked = current?.ShowLoginScreen ?? false,
+            Anchor = AnchorStyles.Left
+        };
+        table.Controls.Add(
+            new Label { Text = "Show login screen:", Anchor = AnchorStyles.Left, AutoSize = true },
+            0, 10);
+        table.Controls.Add(loginToggle, 1, 10);
+
+        // Row 11: Windows version (conditional)
+        var versionRowStyle = new RowStyle(SizeType.Absolute, 32);
+        table.RowStyles.Add(versionRowStyle);
+        var versionLabel = new Label
+        {
+            Text = "Windows version:",
+            Anchor = AnchorStyles.Left,
+            AutoSize = true
+        };
+        var versionCombo = new ComboBox
+        {
+            Dock = DockStyle.Fill,
+            DropDownStyle = ComboBoxStyle.DropDownList
+        };
+        versionCombo.Items.AddRange(["Windows 7", "Windows 10", "Windows 11"]);
+        string initialVer = WallpaperStudio.NormalizeVersion(current?.LoginWindowsVersion);
+        versionCombo.SelectedItem = initialVer;
+        table.Controls.Add(versionLabel, 0, 11);
+        table.Controls.Add(versionCombo, 1, 11);
+
+        // Row 12: Login screen name (conditional)
+        var loginNameRowStyle = new RowStyle(SizeType.Absolute, 32);
+        table.RowStyles.Add(loginNameRowStyle);
+        var loginNameLabel = new Label
+        {
+            Text = "Login name:",
+            Anchor = AnchorStyles.Left,
+            AutoSize = true
+        };
+        var loginNameBox = new TextBox
+        {
+            Text = current?.LoginDisplayName ?? "",
+            Dock = DockStyle.Fill,
+            MaxLength = 120,
+            PlaceholderText = "Name shown on login screen"
+        };
+        table.Controls.Add(loginNameLabel, 0, 12);
+        table.Controls.Add(loginNameBox, 1, 12);
+
+        // Row 13: Upload wallpaper (optional, conditional)
+        var wallpaperRowStyle = new RowStyle(SizeType.Absolute, 36);
+        table.RowStyles.Add(wallpaperRowStyle);
+        var wallpaperLabel = new Label
+        {
+            Text = "Wallpaper (optional):",
+            Anchor = AnchorStyles.Left,
+            AutoSize = true
+        };
+
+        string selectedWallpaperPath = current?.LoginWallpaperPath ?? "";
+
+        var wallpaperPanel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            WrapContents = false,
+            AutoSize = false,
+            Margin = new Padding(0)
+        };
+
+        var uploadBtn = new Button
+        {
+            Text = "Upload wallpaper",
+            AutoSize = true
+        };
+
+        var clearWallBtn = new Button
+        {
+            Text = "Clear",
+            AutoSize = true,
+            Visible = !string.IsNullOrWhiteSpace(selectedWallpaperPath)
+        };
+
+        var wallStatus = new Label
+        {
+            AutoSize = true,
+            ForeColor = Color.DimGray,
+            Padding = new Padding(4, 6, 0, 0),
+            Text = string.IsNullOrWhiteSpace(selectedWallpaperPath)
+                ? "Default (shuffled)"
+                : Path.GetFileName(selectedWallpaperPath)
+        };
+
+        uploadBtn.Click += (_, _) =>
+        {
+            using var ofd = new OpenFileDialog
+            {
+                Title = "Select login screen wallpaper",
+                Filter = "Image files (*.jpg;*.jpeg;*.png;*.bmp)|*.jpg;*.jpeg;*.png;*.bmp|All files (*.*)|*.*"
+            };
+
+            if (ofd.ShowDialog(this) != DialogResult.OK)
+                return;
+
+            try
+            {
+                selectedWallpaperPath = Store.SaveWallpaperCopy(ofd.FileName);
+                wallStatus.Text = Path.GetFileName(ofd.FileName);
+                clearWallBtn.Visible = true;
+            }
+            catch (Exception ex)
+            {
+                UI.Error(this, ex);
+            }
+        };
+
+        clearWallBtn.Click += (_, _) =>
+        {
+            selectedWallpaperPath = "";
+            wallStatus.Text = "Default (shuffled)";
+            clearWallBtn.Visible = false;
+        };
+
+        wallpaperPanel.Controls.AddRange([uploadBtn, clearWallBtn, wallStatus]);
+        table.Controls.Add(wallpaperLabel, 0, 13);
+        table.Controls.Add(wallpaperPanel, 1, 13);
+
+        // Row 14: Note
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
         var note = new Label
         {
             Text = "Country accepts a name or ISO code.",
             ForeColor = Color.DimGray,
             AutoSize = true
         };
-
-        table.Controls.Add(note, 0, 10);
+        table.Controls.Add(note, 0, 14);
         table.SetColumnSpan(note, 2);
 
-        var save = new Button
-        {
-            Text = "Save",
-            AutoSize = true
-        };
-
+        // Row 15: Buttons
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+        var save = new Button { Text = "Save", AutoSize = true };
         var cancel = new Button
         {
             Text = "Cancel",
@@ -3402,12 +4860,27 @@ internal sealed class DeviceEditor : Form
             Dock = DockStyle.Fill,
             AutoSize = true
         };
-
         buttons.Controls.AddRange([save, cancel]);
+        table.Controls.Add(buttons, 1, 15);
 
-        table.Controls.Add(buttons, 1, 11);
+        void UpdateLoginOptionsVisibility()
+        {
+            bool show = loginToggle.Checked;
+            versionLabel.Visible = versionCombo.Visible = show;
+            loginNameLabel.Visible = loginNameBox.Visible = show;
+            wallpaperLabel.Visible = wallpaperPanel.Visible = show;
+
+            versionRowStyle.Height = show ? 32 : 0;
+            loginNameRowStyle.Height = show ? 32 : 0;
+            wallpaperRowStyle.Height = show ? 36 : 0;
+
+            ClientSize = new Size(524, show ? 555 : 455);
+        }
+
+        loginToggle.CheckedChanged += (_, _) => UpdateLoginOptionsVisibility();
 
         Controls.Add(table);
+        UpdateLoginOptionsVisibility();
 
         AcceptButton = save;
         CancelButton = cancel;
@@ -3440,16 +4913,18 @@ internal sealed class DeviceEditor : Form
                 Country = v[6],
                 OS = v[7],
                 AccountType = v[8],
-                Glitch = glitchToggle.Checked
+                Glitch = glitchToggle.Checked,
+                ShowLoginScreen = loginToggle.Checked,
+                LoginWindowsVersion = versionCombo.SelectedItem?.ToString() ?? "Windows 10",
+                LoginDisplayName = loginNameBox.Text.Trim(),
+                LoginWallpaperPath = selectedWallpaperPath
             };
 
             DialogResult = DialogResult.OK;
-
             Close();
         };
     }
 }
-
 internal sealed class InsightsWindow : Form
 {
     private readonly Func<int> count;
