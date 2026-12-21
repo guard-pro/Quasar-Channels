@@ -1700,9 +1700,6 @@ internal sealed class ConnectedClientWindow : Form
 
     private bool showDelayedText;
     private double renderedElapsed;
-    private int glitchOffsetX;
-    private int glitchOffsetY;
-    private int glitchTextDots = 2;
 
     private const int DotCount = 5;
     private const double CycleSeconds = 5.4;
@@ -1731,25 +1728,20 @@ internal sealed class ConnectedClientWindow : Form
             true);
         UpdateStyles();
 
-        animTimer.Interval = glitchMode ? 320 : 16;
+        animTimer.Interval = glitchMode ? 450 : 16;
         animTimer.Tick += (_, _) =>
         {
             if (glitchMode)
             {
-                // Very laggy, stuttered frame progression
-                if (glitchRng.Next(3) != 0)
+                // Very laggy, choppy spinner progression with frequent freezes
+                if (glitchRng.Next(5) >= 2)
                     renderedElapsed = clock.Elapsed.TotalSeconds;
 
-                glitchOffsetX = glitchRng.Next(-2, 3);
-                glitchOffsetY = glitchRng.Next(-1, 2);
-                glitchTextDots = glitchRng.Next(1, 4);
-                animTimer.Interval = glitchRng.Next(260, 780);
+                animTimer.Interval = glitchRng.Next(380, 1150);
             }
             else
             {
                 renderedElapsed = clock.Elapsed.TotalSeconds;
-                glitchOffsetX = 0;
-                glitchOffsetY = 0;
             }
 
             Invalidate();
@@ -1818,9 +1810,7 @@ internal sealed class ConnectedClientWindow : Form
         const float gap1 = 18f;
         const float gap2 = 10f;
 
-        string primaryText = glitchMode
-            ? "Connecting" + new string('.', glitchTextDots) + " Please wait"
-            : "Connecting.. Please wait";
+        const string primaryText = "Connecting.. Please wait";
         const string secondaryText = "It's taking longer than usual";
 
         using var primaryFont = new Font("Segoe UI", 15F, FontStyle.Regular);
@@ -1835,8 +1825,8 @@ internal sealed class ConnectedClientWindow : Form
                             (showDelayedText ? gap2 + secondarySize.Height : 0f);
 
         float startY = Math.Max(20f, (h - totalHeight) / 2f);
-        float cx = (w / 2f) + glitchOffsetX;
-        float cy = startY + (spinnerSize / 2f) + glitchOffsetY;
+        float cx = w / 2f;
+        float cy = startY + (spinnerSize / 2f);
         float radius = spinnerSize * 0.36f;
         float dotRadius = 3.5f;
 
@@ -1868,12 +1858,12 @@ internal sealed class ConnectedClientWindow : Form
             g.FillEllipse(dotBrush, x - dotRadius, y - dotRadius, dotRadius * 2f, dotRadius * 2f);
         }
 
-        float primaryY = startY + spinnerSize + gap1 + glitchOffsetY;
+        float primaryY = startY + spinnerSize + gap1;
         g.DrawString(
             primaryText,
             primaryFont,
             primaryBrush,
-            ((w - primarySize.Width) / 2f) + glitchOffsetX,
+            (w - primarySize.Width) / 2f,
             primaryY);
 
         if (showDelayedText)
