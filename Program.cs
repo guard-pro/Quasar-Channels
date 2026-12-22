@@ -10,6 +10,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.NetworkInformation;
 using System.Threading.Tasks;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -349,6 +350,7 @@ public sealed class Device
     public string AccountType { get; set; } = "";
     public bool Glitch { get; set; } = false;
     public bool SelfDesktop { get; set; } = false;
+    public bool FullSelf { get; set; } = false;
     public bool ShowLoginScreen { get; set; } = false;
     public bool AutoCloseLogin { get; set; } = false;
     public string LoginWindowsVersion { get; set; } = "Windows 10";
@@ -824,8 +826,42 @@ internal static class VisualAssets
         list.Images.Add("txt", DrawDocIcon(Color.FromArgb(100, 116, 139), "TXT"));
         list.Images.Add("docx", DrawDocIcon(Color.FromArgb(37, 99, 235), "DOC"));
         list.Images.Add("xlsx", DrawDocIcon(Color.FromArgb(22, 163, 74), "XLS"));
+        list.Images.Add("pptx", DrawDocIcon(Color.FromArgb(217, 70, 23), "PPT"));
+        list.Images.Add("csv", DrawDocIcon(Color.FromArgb(16, 185, 129), "CSV"));
+        list.Images.Add("zip", DrawDocIcon(Color.FromArgb(202, 138, 4), "ZIP"));
+        list.Images.Add("json", DrawDocIcon(Color.FromArgb(8, 145, 178), "JSN"));
+        list.Images.Add("xml", DrawDocIcon(Color.FromArgb(13, 148, 136), "XML"));
+        list.Images.Add("log", DrawDocIcon(Color.FromArgb(71, 85, 105), "LOG"));
+        list.Images.Add("md", DrawDocIcon(Color.FromArgb(51, 65, 85), "MD"));
+        list.Images.Add("mp4", DrawDocIcon(Color.FromArgb(79, 70, 229), "MP4"));
+        list.Images.Add("mp3", DrawDocIcon(Color.FromArgb(219, 39, 119), "MP3"));
+        list.Images.Add("png", DrawImageSymbolIcon(Color.FromArgb(124, 58, 237)));
+        list.Images.Add("jpg", DrawImageSymbolIcon(Color.FromArgb(234, 88, 12)));
 
         return list;
+    }
+
+    public static string FileIconKeyForExtension(string ext)
+    {
+        string clean = (ext ?? "").TrimStart('.').ToLowerInvariant();
+        return clean switch
+        {
+            "pdf" => "pdf",
+            "doc" or "docx" or "rtf" => "docx",
+            "xls" or "xlsx" => "xlsx",
+            "ppt" or "pptx" => "pptx",
+            "csv" => "csv",
+            "zip" or "rar" or "7z" or "tar" or "gz" => "zip",
+            "json" => "json",
+            "xml" or "html" or "htm" => "xml",
+            "log" or "ini" or "cfg" => "log",
+            "md" => "md",
+            "mp4" or "mkv" or "mov" or "avi" => "mp4",
+            "mp3" or "wav" or "flac" or "m4a" => "mp3",
+            "png" or "bmp" or "webp" or "svg" or "ico" => "png",
+            "jpg" or "jpeg" or "gif" => "jpg",
+            _ => "txt"
+        };
     }
 
     private static Bitmap DrawFolderIcon()
@@ -866,6 +902,33 @@ internal static class VisualAssets
         g.DrawRectangle(border, 2, 1, 11, 13);
         g.FillRectangle(badge, 2, 8, 12, 6);
         g.DrawString(tag, font, Brushes.White, new RectangleF(1, 8, 14, 6), sf);
+        return bmp;
+    }
+
+    private static Bitmap DrawImageSymbolIcon(Color frameAccent)
+    {
+        // Generic image symbol icon (frame + sun + mountain glyph — never an actual picture)
+        var bmp = new Bitmap(16, 16, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.Transparent);
+
+        using var bg = new SolidBrush(Color.FromArgb(245, 243, 255));
+        using var border = new Pen(frameAccent, 1.2f);
+        using var mountain = new SolidBrush(frameAccent);
+        using var sun = new SolidBrush(Color.FromArgb(245, 158, 11));
+
+        g.FillRectangle(bg, 1, 2, 14, 12);
+        g.DrawRectangle(border, 1, 2, 13, 11);
+        g.FillEllipse(sun, 4, 4, 3, 3);
+        g.FillPolygon(mountain, new Point[]
+        {
+            new(2, 12),
+            new(6, 7),
+            new(9, 10),
+            new(11, 8),
+            new(14, 12)
+        });
         return bmp;
     }
 }
@@ -4291,44 +4354,241 @@ internal sealed class ConnectedClientWindow : Form
         return path;
     }
 }
+internal static class DummyFileEngine
+{
+    public sealed record DummyEntry(string Name, DateTime Modified, string TypeLabel, string SizeLabel, string IconKey, bool IsFolder);
+
+    private static readonly string[] AllFolderTopics =
+    [
+        "Invoices", "Contracts", "Blueprints", "Payroll", "Telemetry",
+        "Inventory", "Proposals", "Schematics", "Syllabus", "Compliance",
+        "Onboarding", "Wireframes", "Logistics", "Forecasts", "Catalogs",
+        "Warranties", "Rosters", "Dispatches", "Ledgers", "Brochures",
+        "Firmware", "Policies", "Timesheets", "Shipments", "Archives",
+        "Receipts", "Statements", "Templates", "Scans", "Backups"
+    ];
+
+    // Disjoint file topics so e.g. "Budget" never repeats on two different PCs
+    private static readonly string[] UniqueTopics =
+    [
+        "Budget", "Invoice", "Contract", "Payroll", "Blueprint", "Itinerary",
+        "Telemetry", "LabNotes", "Inventory", "Proposal", "Schematic", "Syllabus",
+        "TaxReturn", "Compliance", "Onboarding", "Wireframe", "Logistics", "Forecast",
+        "Minutes", "Catalog", "Receipt", "Warranty", "Audit", "Roster",
+        "Dispatch", "Ledger", "Brochure", "Firmware", "Policy", "Timesheet",
+        "Manifest", "Shipment", "Quotation", "Checklist", "Handover", "Briefing",
+        "Voucher", "Calibration", "Schedule", "Benchmark", "Roadmap", "Release"
+    ];
+
+    // Distinct non-repeating extension profiles so each PC has a noticeably different mix of file types
+    private static readonly (string Ext, string TypeLabel, int MinKb, int MaxKb)[][] ExtensionProfiles =
+    [
+        [("png", "PNG File", 120, 2800), ("xlsx", "Microsoft Excel Worksheet", 24, 620), ("pdf", "PDF Document", 90, 3200), ("csv", "Comma Separated Values", 8, 340)],
+        [("png", "PNG File", 140, 3100), ("pptx", "Microsoft PowerPoint Presentation", 420, 6400), ("docx", "Microsoft Word Document", 35, 950), ("md", "Markdown Document", 4, 85)],
+        [("png", "PNG File", 95, 2200), ("json", "JSON File", 6, 480), ("log", "Text Log File", 12, 1400), ("zip", "Compressed (zipped) Folder", 650, 18500)],
+        [("png", "PNG File", 180, 3600), ("mp4", "MP4 Video File", 2400, 48000), ("jpg", "JPEG Image", 190, 2900), ("txt", "Text Document", 3, 180)],
+        [("png", "PNG File", 110, 2400), ("xml", "XML Document", 10, 520), ("mp3", "MP3 Audio File", 1200, 9800), ("pdf", "PDF Document", 80, 2900)],
+        [("png", "PNG File", 160, 2700), ("csv", "Comma Separated Values", 14, 760), ("zip", "Compressed (zipped) Folder", 900, 24000), ("docx", "Microsoft Word Document", 28, 740)],
+        [("png", "PNG File", 130, 3300), ("md", "Markdown Document", 5, 110), ("json", "JSON File", 9, 390), ("pptx", "Microsoft PowerPoint Presentation", 510, 7200)],
+        [("png", "PNG File", 150, 2600), ("log", "Text Log File", 18, 2100), ("xml", "XML Document", 15, 680), ("xlsx", "Microsoft Excel Worksheet", 32, 880)]
+    ];
+
+    private static readonly string[] PngPrefixes =
+    [
+        "IMG", "Screenshot", "capture", "scan", "diagram", "mockup", "frame",
+        "preview", "export", "snapshot", "board", "layout", "chart", "render",
+        "clip", "badge", "slide", "proof", "draft_img", "wire"
+    ];
+
+    public static List<DummyEntry> BuildEntries(Device device)
+    {
+        var allDevices = Store.Load();
+        string targetKey = DeviceKey(device);
+
+        // Compute deterministic slot index across all saved PCs so topics and types don't repeat across PCs
+        int slot = 0;
+        var sortedKeys = allDevices
+            .Select(DeviceKey)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        int idx = sortedKeys.FindIndex(k => k.Equals(targetKey, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0)
+        {
+            slot = idx;
+        }
+        else
+        {
+            byte[] h = SHA256.HashData(Encoding.UTF8.GetBytes(targetKey));
+            slot = Math.Abs(BitConverter.ToInt32(h, 0)) % UniqueTopics.Length;
+        }
+
+        // Partition topics into disjoint slices of 3 unique topics per PC
+        var myTopics = new List<string>();
+        int sliceSize = 3;
+        for (int i = 0; i < sliceSize; i++)
+        {
+            int tIdx = (slot * sliceSize + i) % UniqueTopics.Length;
+            myTopics.Add(UniqueTopics[tIdx]);
+        }
+
+        // Partition folder names disjointly (3 folders per PC)
+        var myFolders = new List<string>();
+        for (int i = 0; i < 3; i++)
+        {
+            int fIdx = (slot * 3 + i) % AllFolderTopics.Length;
+            myFolders.Add(AllFolderTopics[fIdx]);
+        }
+
+        var profile = ExtensionProfiles[slot % ExtensionProfiles.Length];
+
+        // Seed initial files from 28 days ago
+        DateTime today = DateTime.Today;
+        DateTime startDay = today.AddDays(-28);
+
+        var initRng = DeviceSeed.CreateRandom(device, $"dummy_fs_v2_{slot}");
+        var folders = new List<DummyEntry>();
+        for (int i = 0; i < myFolders.Count; i++)
+        {
+            DateTime dt = startDay.AddDays(initRng.Next(0, 12)).AddHours(initRng.Next(9, 18)).AddMinutes(initRng.Next(0, 60));
+            folders.Add(new DummyEntry(myFolders[i], dt, "File folder", "", "folder", true));
+        }
+
+        var files = new List<DummyEntry>();
+        var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        int initialCount = initRng.Next(8, 12);
+        for (int i = 0; i < initialCount; i++)
+        {
+            DateTime dt = startDay.AddDays(initRng.Next(0, 5)).AddHours(initRng.Next(8, 19)).AddMinutes(initRng.Next(0, 60));
+            files.Add(CreateFile(initRng, myTopics, profile, dt, usedNames, slot));
+        }
+
+        // Daily weekday simulation: every Mon-Fri (strictly skipping Saturday & Sunday),
+        // delete 1-2 files and add 2-3 fresh files dated on that weekday.
+        for (DateTime day = startDay.AddDays(1); day <= today; day = day.AddDays(1))
+        {
+            if (day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+                continue;
+
+            var dayRng = DeviceSeed.CreateRandom(device, $"day_{day:yyyy-MM-dd}_s{slot}");
+
+            int toDelete = dayRng.Next(1, 3); // 1 or 2 files removed
+            for (int d = 0; d < toDelete && files.Count > 7; d++)
+            {
+                int removeIdx = dayRng.Next(files.Count);
+                usedNames.Remove(files[removeIdx].Name);
+                files.RemoveAt(removeIdx);
+            }
+
+            int toAdd = dayRng.Next(2, 4); // 2 or 3 files added
+            for (int a = 0; a < toAdd; a++)
+            {
+                DateTime stamp = day.AddHours(dayRng.Next(8, 19)).AddMinutes(dayRng.Next(0, 60));
+                files.Add(CreateFile(dayRng, myTopics, profile, stamp, usedNames, slot));
+            }
+
+            // Keep folder cleanly bounded while preserving newest daily additions
+            while (files.Count > 22)
+            {
+                int oldestIdx = 0;
+                for (int k = 1; k < files.Count; k++)
+                {
+                    if (files[k].Modified < files[oldestIdx].Modified)
+                        oldestIdx = k;
+                }
+                usedNames.Remove(files[oldestIdx].Name);
+                files.RemoveAt(oldestIdx);
+            }
+        }
+
+        files.Sort((a, b) => b.Modified.CompareTo(a.Modified));
+
+        var result = new List<DummyEntry>(folders.Count + files.Count);
+        result.AddRange(folders);
+        result.AddRange(files);
+        return result;
+    }
+
+    private static DummyEntry CreateFile(
+        Random rng,
+        List<string> topics,
+        (string Ext, string TypeLabel, int MinKb, int MaxKb)[] profile,
+        DateTime stamp,
+        HashSet<string> usedNames,
+        int slot)
+    {
+        var spec = profile[rng.Next(profile.Length)];
+        string name;
+
+        if (spec.Ext == "png")
+        {
+            // Random PNG names (icon symbol only, never real image thumbnails)
+            string prefix = PngPrefixes[(slot * 3 + rng.Next(PngPrefixes.Length)) % PngPrefixes.Length];
+            int style = rng.Next(3);
+            name = style switch
+            {
+                0 => $"{prefix}_{stamp:yyyyMMdd}_{rng.Next(100, 999)}.png",
+                1 => $"{prefix}_{rng.Next(1000, 9999)}.png",
+                _ => $"{topics[rng.Next(topics.Count)].ToLowerInvariant()}_{rng.Next(10, 999)}.png"
+            };
+            while (!usedNames.Add(name))
+                name = $"{prefix}_{rng.Next(10000, 99999)}.png";
+        }
+        else
+        {
+            string topic = topics[rng.Next(topics.Count)];
+            int num = rng.Next(100, 9999);
+            name = rng.Next(3) == 0
+                ? $"{topic}_{stamp:MMMdd}_{num}.{spec.Ext}"
+                : $"{topic}_{num}.{spec.Ext}";
+            while (!usedNames.Add(name))
+                name = $"{topic}_{rng.Next(10000, 99999)}.{spec.Ext}";
+        }
+
+        int sizeKb = rng.Next(spec.MinKb, spec.MaxKb + 1);
+        string sizeText = sizeKb >= 1024
+            ? $"{sizeKb / 1024.0:0.0} MB"
+            : $"{sizeKb:N0} KB";
+
+        return new DummyEntry(name, stamp, spec.TypeLabel, sizeText, spec.Ext, false);
+    }
+
+    private static string DeviceKey(Device d) =>
+        $"{d.IP}|{d.UserPC}|{d.Tag}|{d.OS}";
+}
+
 internal sealed class FileManagerWindow : Form
 {
-    private readonly System.Windows.Forms.Timer errorTimer = new() { Interval = 2000 };
+    private readonly System.Windows.Forms.Timer? errorTimer;
     private readonly ListView fileList = new();
     private readonly TextBox pathBox = new();
-
-    private static readonly string[] FolderNames =
-    [
-        "Documents", "Invoices", "Contracts", "Reports", "Exports",
-        "Backups", "Archives", "Receipts", "Templates", "Projects",
-        "Downloads", "Statements", "Work", "Scans"
-    ];
-
-    private static readonly string[] PdfPrefixes =
-    [
-        "Invoice", "Report", "Booking", "Statement", "Summary",
-        "Contract", "Receipt", "Form", "Record", "Audit",
-        "Order", "Schedule", "Brief", "Account"
-    ];
-
-    private static readonly string[] DocPrefixes =
-    [
-        "notes", "log", "draft", "memo", "checklist",
-        "budget", "roster", "manifest", "config", "export"
-    ];
+    private readonly ToolStripStatusLabel statusLabel = new();
+    private readonly Stack<string> history = new();
+    private readonly bool fullSelfMode;
+    private string currentDir = "";
 
     public FileManagerWindow(Device device, string titlePrefix)
     {
-        string user = DeviceSeed.ExtractUser(device);
-        string initialPath = titlePrefix == "Web File..."
-            ? $@"C:\Users\{user}\Downloads"
-            : $@"C:\Users\{user}\Desktop";
+        fullSelfMode = device.SelfDesktop && device.FullSelf;
+
+        string user = fullSelfMode ? Environment.UserName : DeviceSeed.ExtractUser(device);
+        string initialPath = fullSelfMode
+            ? (titlePrefix == "Web File..."
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
+                : Environment.GetFolderPath(Environment.SpecialFolder.Desktop))
+            : (titlePrefix == "Web File..."
+                ? $@"C:\Users\{user}\Downloads"
+                : $@"C:\Users\{user}\Desktop");
 
         UI.Style(
             this,
-            $"{titlePrefix} — {device.IP} ({device.UserPC})",
-            900,
-            560);
+            fullSelfMode
+                ? $"{titlePrefix} — {Environment.MachineName} (Local Full Self)"
+                : $"{titlePrefix} — {device.IP} ({device.UserPC})",
+            920,
+            570);
 
         Icon = VisualAssets.FileManagerIcon;
 
@@ -4346,7 +4606,7 @@ internal sealed class FileManagerWindow : Form
 
         pathBox.Dock = DockStyle.Fill;
         pathBox.Text = initialPath;
-        pathBox.ReadOnly = true;
+        pathBox.ReadOnly = !fullSelfMode;
         pathBox.BackColor = Color.White;
 
         topBar.Controls.Add(pathBox);
@@ -4357,7 +4617,7 @@ internal sealed class FileManagerWindow : Form
         var split = new SplitContainer
         {
             Dock = DockStyle.Fill,
-            SplitterDistance = 190,
+            SplitterDistance = 195,
             FixedPanel = FixedPanel.Panel1
         };
 
@@ -4371,14 +4631,28 @@ internal sealed class FileManagerWindow : Form
         };
 
         var quickAccess = new TreeNode("Quick access", 0, 0);
-        quickAccess.Nodes.Add(new TreeNode("Desktop", 0, 0));
-        quickAccess.Nodes.Add(new TreeNode("Documents", 0, 0));
-        quickAccess.Nodes.Add(new TreeNode("Downloads", 0, 0));
-        quickAccess.Nodes.Add(new TreeNode("Pictures", 0, 0));
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        quickAccess.Nodes.Add(new TreeNode("Desktop", 0, 0) { Tag = Environment.GetFolderPath(Environment.SpecialFolder.Desktop) });
+        quickAccess.Nodes.Add(new TreeNode("Documents", 0, 0) { Tag = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments) });
+        quickAccess.Nodes.Add(new TreeNode("Downloads", 0, 0) { Tag = Path.Combine(userProfile, "Downloads") });
+        quickAccess.Nodes.Add(new TreeNode("Pictures", 0, 0) { Tag = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures) });
 
         var thisPc = new TreeNode("This PC", 0, 0);
-        thisPc.Nodes.Add(new TreeNode("Local Disk (C:)", 0, 0));
-        thisPc.Nodes.Add(new TreeNode("Shared Volume (D:)", 0, 0));
+        if (fullSelfMode)
+        {
+            foreach (var drv in DriveInfo.GetDrives())
+            {
+                if (!drv.IsReady)
+                    continue;
+                string label = string.IsNullOrWhiteSpace(drv.VolumeLabel) ? "Local Disk" : drv.VolumeLabel;
+                thisPc.Nodes.Add(new TreeNode($"{label} ({drv.Name.TrimEnd('\\')})", 0, 0) { Tag = drv.RootDirectory.FullName });
+            }
+        }
+        else
+        {
+            thisPc.Nodes.Add(new TreeNode("Local Disk (C:)", 0, 0));
+            thisPc.Nodes.Add(new TreeNode("Shared Volume (D:)", 0, 0));
+        }
 
         navTree.Nodes.Add(quickAccess);
         navTree.Nodes.Add(thisPc);
@@ -4390,128 +4664,209 @@ internal sealed class FileManagerWindow : Form
         fileList.BorderStyle = BorderStyle.FixedSingle;
         fileList.SmallImageList = VisualAssets.FileIcons;
 
-        fileList.Columns.Add("Name", 290);
+        fileList.Columns.Add("Name", 300);
         fileList.Columns.Add("Date modified", 150);
-        fileList.Columns.Add("Type", 130);
+        fileList.Columns.Add("Type", 175);
         fileList.Columns.Add("Size", 95, HorizontalAlignment.Right);
-
-        PopulateDeterministicFiles(device);
 
         split.Panel1.Controls.Add(navTree);
         split.Panel2.Controls.Add(fileList);
 
         var statusStrip = new StatusStrip { BackColor = SystemColors.Control };
-        statusStrip.Items.Add(new ToolStripStatusLabel(
-            $"{fileList.Items.Count} items  |  Connected: {device.IP}"));
+        statusStrip.Items.Add(statusLabel);
 
         Controls.Add(split);
         Controls.Add(statusStrip);
         Controls.Add(topBar);
 
-        errorTimer.Tick += (_, _) =>
+        if (fullSelfMode)
         {
-            errorTimer.Stop();
+            LoadLocalDirectory(initialPath, pushHistory: false);
 
-            if (IsDisposed || !IsHandleCreated)
-                return;
-
-            string errorId = DeviceSeed.ShortLowerHash10();
-
-            MessageBox.Show(
-                this,
-                "Internal Error: Contact windows support\n" +
-                "Diagnosis and system error has been shared with Microsoft\n" +
-                $"Error ID: {errorId}",
-                "Windows Support",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Error);
-
-            Close();
-        };
-
-        Shown += (_, _) => errorTimer.Start();
-
-        FormClosed += (_, _) =>
-        {
-            errorTimer.Stop();
-            errorTimer.Dispose();
-        };
-    }
-
-    private void PopulateDeterministicFiles(Device device)
-    {
-        var rng = DeviceSeed.CreateRandom(device, "file_manager_v1");
-        var baseDate = new DateTime(2026, 11, 20, 9, 0, 0);
-
-        int folderCount = rng.Next(2, 5);
-        var usedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        for (int i = 0; i < folderCount; i++)
-        {
-            string name = FolderNames[rng.Next(FolderNames.Length)];
-            while (!usedFolders.Add(name))
-                name = FolderNames[rng.Next(FolderNames.Length)] + "_" + rng.Next(10, 99);
-
-            DateTime dt = baseDate.AddDays(-rng.Next(1, 240)).AddMinutes(rng.Next(0, 1440));
-            fileList.Items.Add(new ListViewItem(
-                [name, dt.ToString("yyyy-MM-dd HH:mm"), "File folder", ""])
+            navTree.AfterSelect += (_, e) =>
             {
-                ImageKey = "folder"
-            });
-        }
-
-        int pdfCount = rng.Next(5, 9);
-        var usedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        for (int i = 0; i < pdfCount; i++)
-        {
-            string prefix = PdfPrefixes[rng.Next(PdfPrefixes.Length)];
-            int num = rng.Next(1000, 9999);
-            string name = rng.Next(2) == 0 ? $"{num}.pdf" : $"{prefix}_{num}.pdf";
-            while (!usedFiles.Add(name))
-                name = $"{prefix}_{rng.Next(1000, 9999)}.pdf";
-
-            DateTime dt = baseDate.AddDays(-rng.Next(1, 180)).AddMinutes(rng.Next(0, 1440));
-            int sizeKb = rng.Next(48, 4850);
-
-            fileList.Items.Add(new ListViewItem(
-                [name, dt.ToString("yyyy-MM-dd HH:mm"), "PDF Document", $"{sizeKb:N0} KB"])
-            {
-                ImageKey = "pdf"
-            });
-        }
-
-        int otherCount = rng.Next(4, 8);
-        string[] exts = ["txt", "docx", "xlsx"];
-
-        for (int i = 0; i < otherCount; i++)
-        {
-            string ext = exts[rng.Next(exts.Length)];
-            string prefix = DocPrefixes[rng.Next(DocPrefixes.Length)];
-            int num = rng.Next(100, 9999);
-            string name = ext == "txt" && rng.Next(2) == 0
-                ? $"{num}.txt"
-                : $"{prefix}_{num}.{ext}";
-
-            while (!usedFiles.Add(name))
-                name = $"{prefix}_{rng.Next(100, 9999)}.{ext}";
-
-            string typeLabel = ext switch
-            {
-                "txt" => "Text Document",
-                "docx" => "Microsoft Word Document",
-                _ => "Microsoft Excel Worksheet"
+                if (e.Node?.Tag is string dir && Directory.Exists(dir))
+                    LoadLocalDirectory(dir, pushHistory: true);
             };
 
-            DateTime dt = baseDate.AddDays(-rng.Next(1, 180)).AddMinutes(rng.Next(0, 1440));
-            int sizeKb = rng.Next(2, 640);
-
-            fileList.Items.Add(new ListViewItem(
-                [name, dt.ToString("yyyy-MM-dd HH:mm"), typeLabel, $"{sizeKb:N0} KB"])
+            backBtn.Click += (_, _) =>
             {
-                ImageKey = ext
-            });
+                if (history.Count > 0)
+                    LoadLocalDirectory(history.Pop(), pushHistory: false);
+            };
+
+            upBtn.Click += (_, _) =>
+            {
+                if (!string.IsNullOrWhiteSpace(currentDir))
+                {
+                    var parent = Directory.GetParent(currentDir);
+                    if (parent is not null)
+                        LoadLocalDirectory(parent.FullName, pushHistory: true);
+                }
+            };
+
+            refreshBtn.Click += (_, _) =>
+            {
+                if (!string.IsNullOrWhiteSpace(currentDir))
+                    LoadLocalDirectory(currentDir, pushHistory: false);
+            };
+
+            pathBox.KeyDown += (_, e) =>
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    string target = pathBox.Text.Trim();
+                    if (Directory.Exists(target))
+                        LoadLocalDirectory(target, pushHistory: true);
+                }
+            };
+
+            fileList.DoubleClick += (_, _) =>
+            {
+                if (fileList.SelectedItems.Count != 1)
+                    return;
+
+                if (fileList.SelectedItems[0].Tag is not string fullPath)
+                    return;
+
+                if (Directory.Exists(fullPath))
+                {
+                    LoadLocalDirectory(fullPath, pushHistory: true);
+                }
+                else if (File.Exists(fullPath))
+                {
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo(fullPath) { UseShellExecute = true });
+                    }
+                    catch (Exception ex)
+                    {
+                        UI.Error(this, ex);
+                    }
+                }
+            };
         }
+        else
+        {
+            PopulateDummyFiles(device);
+
+            errorTimer = new System.Windows.Forms.Timer { Interval = 2000 };
+            errorTimer.Tick += (_, _) =>
+            {
+                errorTimer.Stop();
+
+                if (IsDisposed || !IsHandleCreated)
+                    return;
+
+                string errorId = DeviceSeed.ShortLowerHash10();
+
+                MessageBox.Show(
+                    this,
+                    "Internal Error: Contact windows support\n" +
+                    "Diagnosis and system error has been shared with Microsoft\n" +
+                    $"Error ID: {errorId}",
+                    "Windows Support",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+
+                Close();
+            };
+
+            Shown += (_, _) => errorTimer.Start();
+
+            FormClosed += (_, _) =>
+            {
+                errorTimer.Stop();
+                errorTimer.Dispose();
+            };
+        }
+    }
+
+    private void LoadLocalDirectory(string dirPath, bool pushHistory)
+    {
+        if (!Directory.Exists(dirPath))
+            return;
+
+        if (pushHistory && !string.IsNullOrWhiteSpace(currentDir) &&
+            !string.Equals(currentDir, dirPath, StringComparison.OrdinalIgnoreCase))
+        {
+            history.Push(currentDir);
+        }
+
+        currentDir = dirPath;
+        pathBox.Text = dirPath;
+
+        fileList.BeginUpdate();
+        try
+        {
+            fileList.Items.Clear();
+            var di = new DirectoryInfo(dirPath);
+
+            try
+            {
+                foreach (var sub in di.EnumerateDirectories().OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    fileList.Items.Add(new ListViewItem(
+                        [sub.Name, sub.LastWriteTime.ToString("yyyy-MM-dd HH:mm"), "File folder", ""])
+                    {
+                        ImageKey = "folder",
+                        Tag = sub.FullName
+                    });
+                }
+            }
+            catch { }
+
+            try
+            {
+                foreach (var fi in di.EnumerateFiles().OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    string ext = fi.Extension.TrimStart('.').ToUpperInvariant();
+                    string typeLabel = string.IsNullOrWhiteSpace(ext) ? "File" : $"{ext} File";
+                    string sizeText = fi.Length >= 1024 * 1024
+                        ? $"{fi.Length / (1024.0 * 1024.0):0.0} MB"
+                        : $"{Math.Max(1, fi.Length / 1024):N0} KB";
+
+                    fileList.Items.Add(new ListViewItem(
+                        [fi.Name, fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm"), typeLabel, sizeText])
+                    {
+                        ImageKey = VisualAssets.FileIconKeyForExtension(fi.Extension),
+                        Tag = fi.FullName
+                    });
+                }
+            }
+            catch { }
+        }
+        finally
+        {
+            fileList.EndUpdate();
+        }
+
+        statusLabel.Text = $"{fileList.Items.Count} items  |  Local PC ({Environment.MachineName})";
+    }
+
+    private void PopulateDummyFiles(Device device)
+    {
+        fileList.BeginUpdate();
+        try
+        {
+            fileList.Items.Clear();
+            var entries = DummyFileEngine.BuildEntries(device);
+            foreach (var entry in entries)
+            {
+                fileList.Items.Add(new ListViewItem(
+                    [entry.Name, entry.Modified.ToString("yyyy-MM-dd HH:mm"), entry.TypeLabel, entry.SizeLabel])
+                {
+                    ImageKey = entry.IconKey
+                });
+            }
+        }
+        finally
+        {
+            fileList.EndUpdate();
+        }
+
+        statusLabel.Text = $"{fileList.Items.Count} items  |  Connected: {device.IP}";
     }
 }
 
@@ -4519,18 +4874,25 @@ internal sealed class TerminalWindow : Form
 {
     private readonly RichTextBox output = new();
     private readonly TextBox input = new();
-    private readonly string promptPrefix;
+    private readonly Label promptLabel = new();
     private readonly Device device;
+    private readonly bool fullSelfMode;
+    private string currentDir;
+    private string promptPrefix;
 
     public TerminalWindow(Device target, string mode)
     {
         device = target;
-        string user = DeviceSeed.ExtractUser(device);
-        promptPrefix = $@"C:\Users\{user}> ";
+        fullSelfMode = device.SelfDesktop && device.FullSelf;
+        string user = fullSelfMode ? Environment.UserName : DeviceSeed.ExtractUser(device);
+        currentDir = fullSelfMode
+            ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+            : $@"C:\Users\{user}";
+        promptPrefix = currentDir + "> ";
 
         UI.Style(
             this,
-            $"{mode} — {device.IP}",
+            fullSelfMode ? $"{mode} — {Environment.MachineName} (Local Full Self)" : $"{mode} — {device.IP}",
             820,
             500);
 
@@ -4554,15 +4916,12 @@ internal sealed class TerminalWindow : Form
             Padding = new Padding(6, 4, 6, 4)
         };
 
-        var promptLabel = new Label
-        {
-            Text = promptPrefix,
-            AutoSize = true,
-            Dock = DockStyle.Left,
-            ForeColor = Color.FromArgb(74, 222, 128),
-            Font = new Font("Consolas", 10F),
-            TextAlign = ContentAlignment.MiddleLeft
-        };
+        promptLabel.Text = promptPrefix;
+        promptLabel.AutoSize = true;
+        promptLabel.Dock = DockStyle.Left;
+        promptLabel.ForeColor = Color.FromArgb(74, 222, 128);
+        promptLabel.Font = new Font("Consolas", 10F);
+        promptLabel.TextAlign = ContentAlignment.MiddleLeft;
 
         input.Dock = DockStyle.Fill;
         input.BackColor = Color.FromArgb(20, 20, 20);
@@ -4596,9 +4955,23 @@ internal sealed class TerminalWindow : Form
         var rng = DeviceSeed.CreateRandom(device, "term_" + mode);
         var sb = new StringBuilder();
 
-        sb.AppendLine("Microsoft Windows [Version 10.0.19045.5131]");
+        sb.AppendLine($"Microsoft Windows [{Environment.OSVersion.Version}]");
         sb.AppendLine("(c) Microsoft Corporation. All rights reserved.");
         sb.AppendLine();
+
+        if (fullSelfMode)
+        {
+            sb.AppendLine($"[*] Local Full Self console attached to {Environment.MachineName} ({Environment.UserName})");
+            sb.AppendLine($"[*] Working directory: {currentDir}");
+            sb.AppendLine("[*] Type 'help' for available local commands (dir, cd, whoami, hostname, ipconfig, ver, cld, cev, gli, cls, exit).");
+            if (mode is "Shutdown" or "Restart" or "Standby")
+                sb.AppendLine($"[*] Power action '{mode}' is simulated safely in teaching mode (host OS is not powered off).");
+            sb.AppendLine();
+            output.Text = sb.ToString();
+            output.SelectionStart = output.TextLength;
+            output.ScrollToCaret();
+            return;
+        }
 
         switch (mode)
         {
@@ -4684,6 +5057,103 @@ internal sealed class TerminalWindow : Form
 
         output.AppendText($"{promptPrefix}{cmd}{Environment.NewLine}");
 
+        if (fullSelfMode)
+        {
+            if (cmd.Equals("whoami", StringComparison.OrdinalIgnoreCase))
+            {
+                output.AppendText($@"{Environment.UserDomainName}\{Environment.UserName}{Environment.NewLine}{Environment.NewLine}");
+            }
+            else if (cmd.Equals("hostname", StringComparison.OrdinalIgnoreCase))
+            {
+                output.AppendText($"{Environment.MachineName}{Environment.NewLine}{Environment.NewLine}");
+            }
+            else if (cmd.Equals("ver", StringComparison.OrdinalIgnoreCase))
+            {
+                output.AppendText($"{Environment.OSVersion}{Environment.NewLine}{Environment.NewLine}");
+            }
+            else if (cmd.Equals("pwd", StringComparison.OrdinalIgnoreCase))
+            {
+                output.AppendText($"{currentDir}{Environment.NewLine}{Environment.NewLine}");
+            }
+            else if (cmd.Equals("dir", StringComparison.OrdinalIgnoreCase) || cmd.Equals("ls", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var di = new DirectoryInfo(currentDir);
+                    output.AppendText($" Directory of {currentDir}{Environment.NewLine}{Environment.NewLine}");
+                    foreach (var d in di.EnumerateDirectories().Take(40))
+                        output.AppendText($"{d.LastWriteTime:yyyy-MM-dd HH:mm}    <DIR>          {d.Name}{Environment.NewLine}");
+                    foreach (var f in di.EnumerateFiles().Take(60))
+                        output.AppendText($"{f.LastWriteTime:yyyy-MM-dd HH:mm}    {f.Length,12:N0}   {f.Name}{Environment.NewLine}");
+                    output.AppendText(Environment.NewLine);
+                }
+                catch (Exception ex)
+                {
+                    output.AppendText($"Access error: {ex.Message}{Environment.NewLine}{Environment.NewLine}");
+                }
+            }
+            else if (cmd.StartsWith("cd ", StringComparison.OrdinalIgnoreCase))
+            {
+                string target = cmd[3..].Trim().Trim('"');
+                string next = target == ".."
+                    ? (Directory.GetParent(currentDir)?.FullName ?? currentDir)
+                    : (Path.IsPathRooted(target) ? target : Path.GetFullPath(Path.Combine(currentDir, target)));
+
+                if (Directory.Exists(next))
+                {
+                    currentDir = next;
+                    promptPrefix = currentDir + "> ";
+                    promptLabel.Text = promptPrefix;
+                    output.AppendText(Environment.NewLine);
+                }
+                else
+                {
+                    output.AppendText($"The system cannot find the path specified: {target}{Environment.NewLine}{Environment.NewLine}");
+                }
+            }
+            else if (cmd.Equals("ipconfig", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up))
+                {
+                    var ips = ni.GetIPProperties().UnicastAddresses
+                        .Where(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                        .Select(a => a.Address.ToString())
+                        .ToList();
+                    if (ips.Count == 0)
+                        continue;
+                    output.AppendText($"Adapter {ni.Name}:{Environment.NewLine}");
+                    foreach (var ip in ips)
+                        output.AppendText($"   IPv4 Address . . . . . . . . . : {ip}{Environment.NewLine}");
+                }
+                output.AppendText(Environment.NewLine);
+            }
+            else if (cmd.Equals("cld", StringComparison.OrdinalIgnoreCase))
+            {
+                PrintCld();
+            }
+            else if (cmd.Equals("cev", StringComparison.OrdinalIgnoreCase))
+            {
+                PrintCev();
+            }
+            else if (cmd.Equals("gli", StringComparison.OrdinalIgnoreCase))
+            {
+                string content = Store.LoadGli();
+                output.AppendText((string.IsNullOrEmpty(content) ? "(empty)" : content) + Environment.NewLine + Environment.NewLine);
+            }
+            else if (cmd.Equals("help", StringComparison.OrdinalIgnoreCase) || cmd.Equals("ceh", StringComparison.OrdinalIgnoreCase))
+            {
+                output.AppendText($"Local Full Self commands: dir, cd <folder>, pwd, whoami, hostname, ipconfig, ver, cld, cev, gli, cls, exit{Environment.NewLine}{Environment.NewLine}");
+            }
+            else
+            {
+                output.AppendText($"Unknown local command '{cmd}'. Type 'help' to list supported commands.{Environment.NewLine}{Environment.NewLine}");
+            }
+
+            output.SelectionStart = output.TextLength;
+            output.ScrollToCaret();
+            return;
+        }
+
         if (cmd.Equals("whoami", StringComparison.OrdinalIgnoreCase))
         {
             output.AppendText($"{device.UserPC}{Environment.NewLine}{Environment.NewLine}");
@@ -4697,23 +5167,11 @@ internal sealed class TerminalWindow : Form
         }
         else if (cmd.Equals("cev", StringComparison.OrdinalIgnoreCase))
         {
-            foreach (var (h, v) in UI.Headers.Zip(device.Values()))
-                output.AppendText($"  {h + ":",-18} {v}{Environment.NewLine}");
-            output.AppendText(Environment.NewLine);
+            PrintCev();
         }
         else if (cmd.Equals("cld", StringComparison.OrdinalIgnoreCase))
         {
-            try
-            {
-                var all = Store.Load();
-                foreach (var d in all)
-                    output.AppendText($"{d.IP,-16} {d.Tag,-12} {d.UserPC,-22} {d.Status,-10} {d.Country}{Environment.NewLine}");
-                output.AppendText($"Total: {all.Count}{Environment.NewLine}{Environment.NewLine}");
-            }
-            catch (Exception ex)
-            {
-                output.AppendText($"Error: {ex.Message}{Environment.NewLine}{Environment.NewLine}");
-            }
+            PrintCld();
         }
         else if (cmd.Equals("gli", StringComparison.OrdinalIgnoreCase))
         {
@@ -4733,15 +5191,41 @@ internal sealed class TerminalWindow : Form
         output.SelectionStart = output.TextLength;
         output.ScrollToCaret();
     }
+
+    private void PrintCev()
+    {
+        foreach (var (h, v) in UI.Headers.Zip(device.Values()))
+            output.AppendText($"  {h + ":",-18} {v}{Environment.NewLine}");
+        output.AppendText(Environment.NewLine);
+    }
+
+    private void PrintCld()
+    {
+        try
+        {
+            var all = Store.Load();
+            foreach (var d in all)
+                output.AppendText($"{d.IP,-16} {d.Tag,-12} {d.UserPC,-22} {d.Status,-10} {d.Country}{Environment.NewLine}");
+            output.AppendText($"Total: {all.Count}{Environment.NewLine}{Environment.NewLine}");
+        }
+        catch (Exception ex)
+        {
+            output.AppendText($"Error: {ex.Message}{Environment.NewLine}{Environment.NewLine}");
+        }
+    }
 }
 
 internal sealed class TcpConnectionsWindow : Form
 {
     public TcpConnectionsWindow(Device device)
     {
+        bool fullSelf = device.SelfDesktop && device.FullSelf;
+
         UI.Style(
             this,
-            $"TCP Connections — {device.IP} ({device.UserPC})",
+            fullSelf
+                ? $"TCP Connections — {Environment.MachineName} (Local Full Self)"
+                : $"TCP Connections — {device.IP} ({device.UserPC})",
             880,
             500);
 
@@ -4775,39 +5259,79 @@ internal sealed class TcpConnectionsWindow : Form
         list.Columns.Add("Remote Port", 90);
         list.Columns.Add("State", 120);
 
+        var statusLabel = new ToolStripStatusLabel();
+
         void Populate()
         {
             list.BeginUpdate();
             list.Items.Clear();
 
-            var rng = DeviceSeed.CreateRandom(device, "tcp_v1");
-            string[] procs = ["svchost.exe", "chrome.exe", "msedge.exe", "System", "OneDrive.exe", "Teams.exe", "SearchHost.exe"];
-            string[] states = ["ESTABLISHED", "ESTABLISHED", "ESTABLISHED", "LISTENING", "TIME_WAIT", "CLOSE_WAIT"];
-            int[] remotePorts = [443, 80, 443, 8443, 5228, 3389, 53];
-
-            int rows = rng.Next(10, 18);
-            for (int i = 0; i < rows; i++)
+            if (fullSelf)
             {
-                string state = states[rng.Next(states.Length)];
-                string remoteIp = state == "LISTENING"
-                    ? "0.0.0.0"
-                    : $"{rng.Next(13, 210)}.{rng.Next(1, 254)}.{rng.Next(1, 254)}.{rng.Next(1, 254)}";
-                string remotePort = state == "LISTENING"
-                    ? "0"
-                    : remotePorts[rng.Next(remotePorts.Length)].ToString();
+                try
+                {
+                    var props = IPGlobalProperties.GetIPGlobalProperties();
+                    foreach (var conn in props.GetActiveTcpConnections().Take(120))
+                    {
+                        list.Items.Add(new ListViewItem(
+                        [
+                            "Local TCP",
+                            conn.LocalEndPoint.Address.ToString(),
+                            conn.LocalEndPoint.Port.ToString(),
+                            conn.RemoteEndPoint.Address.ToString(),
+                            conn.RemoteEndPoint.Port.ToString(),
+                            conn.State.ToString().ToUpperInvariant()
+                        ]));
+                    }
+                    foreach (var ep in props.GetActiveTcpListeners().Take(60))
+                    {
+                        list.Items.Add(new ListViewItem(
+                        [
+                            "Local Listener",
+                            ep.Address.ToString(),
+                            ep.Port.ToString(),
+                            "0.0.0.0",
+                            "0",
+                            "LISTENING"
+                        ]));
+                    }
+                }
+                catch { }
+            }
+            else
+            {
+                var rng = DeviceSeed.CreateRandom(device, "tcp_v1");
+                string[] procs = ["svchost.exe", "chrome.exe", "msedge.exe", "System", "OneDrive.exe", "Teams.exe", "SearchHost.exe"];
+                string[] states = ["ESTABLISHED", "ESTABLISHED", "ESTABLISHED", "LISTENING", "TIME_WAIT", "CLOSE_WAIT"];
+                int[] remotePorts = [443, 80, 443, 8443, 5228, 3389, 53];
 
-                list.Items.Add(new ListViewItem(
-                [
-                    procs[rng.Next(procs.Length)],
-                    device.IP,
-                    rng.Next(49152, 65000).ToString(),
-                    remoteIp,
-                    remotePort,
-                    state
-                ]));
+                int rows = rng.Next(10, 18);
+                for (int i = 0; i < rows; i++)
+                {
+                    string state = states[rng.Next(states.Length)];
+                    string remoteIp = state == "LISTENING"
+                        ? "0.0.0.0"
+                        : $"{rng.Next(13, 210)}.{rng.Next(1, 254)}.{rng.Next(1, 254)}.{rng.Next(1, 254)}";
+                    string remotePort = state == "LISTENING"
+                        ? "0"
+                        : remotePorts[rng.Next(remotePorts.Length)].ToString();
+
+                    list.Items.Add(new ListViewItem(
+                    [
+                        procs[rng.Next(procs.Length)],
+                        device.IP,
+                        rng.Next(49152, 65000).ToString(),
+                        remoteIp,
+                        remotePort,
+                        state
+                    ]));
+                }
             }
 
             list.EndUpdate();
+            statusLabel.Text = fullSelf
+                ? $"Live local TCP endpoints: {list.Items.Count}  |  Host: {Environment.MachineName}"
+                : $"Active TCP endpoints: {list.Items.Count}  |  Host: {device.IP}";
         }
 
         Populate();
@@ -4816,7 +5340,7 @@ internal sealed class TcpConnectionsWindow : Form
         close.Click += (_, _) => Close();
 
         var statusBar = new StatusStrip { BackColor = SystemColors.Control };
-        statusBar.Items.Add(new ToolStripStatusLabel($"Active TCP endpoints: {list.Items.Count}  |  Host: {device.IP}"));
+        statusBar.Items.Add(statusLabel);
 
         Controls.Add(list);
         Controls.Add(statusBar);
@@ -4826,18 +5350,23 @@ internal sealed class TcpConnectionsWindow : Form
 
 internal sealed class TaskManagerWindow : Form
 {
-    private readonly System.Windows.Forms.Timer tickTimer = new() { Interval = 2000 };
+    private readonly System.Windows.Forms.Timer tickTimer = new() { Interval = 2500 };
     private readonly ListView list = new();
     private readonly ToolStripStatusLabel summary = new();
     private readonly Random liveRng = new();
+    private readonly bool fullSelf;
 
     public TaskManagerWindow(Device device)
     {
+        fullSelf = device.SelfDesktop && device.FullSelf;
+
         UI.Style(
             this,
-            $"Task Manager — {device.IP} ({device.UserPC})",
-            840,
-            520);
+            fullSelf
+                ? $"Task Manager — {Environment.MachineName} (Local Full Self)"
+                : $"Task Manager — {device.IP} ({device.UserPC})",
+            860,
+            530);
 
         Icon = VisualAssets.TaskManagerIcon;
 
@@ -4847,66 +5376,101 @@ internal sealed class TaskManagerWindow : Form
         list.GridLines = true;
         list.BorderStyle = BorderStyle.FixedSingle;
 
-        list.Columns.Add("Name", 210);
+        list.Columns.Add("Name", 220);
         list.Columns.Add("PID", 75);
         list.Columns.Add("Status", 95);
-        list.Columns.Add("CPU", 80);
+        list.Columns.Add(fullSelf ? "Threads" : "CPU", 80);
         list.Columns.Add("Memory", 105);
         list.Columns.Add("User", 160);
-
-        string user = DeviceSeed.ExtractUser(device);
-        var rng = DeviceSeed.CreateRandom(device, "tasks_v1");
-
-        (string Name, string Owner, int MemBase)[] baseProcs =
-        [
-            ("explorer.exe", user, 94),
-            ("chrome.exe", user, 412),
-            ("msedge.exe", user, 245),
-            ("dwm.exe", "DWM-1", 68),
-            ("svchost.exe", "SYSTEM", 38),
-            ("RuntimeBroker.exe", user, 29),
-            ("SearchHost.exe", user, 54),
-            ("csrss.exe", "SYSTEM", 12),
-            ("lsass.exe", "SYSTEM", 19),
-            ("ShellExperienceHost.exe", user, 44),
-            ("SecurityHealthService.exe", "SYSTEM", 26),
-            ("spoolsv.exe", "SYSTEM", 17)
-        ];
-
-        foreach (var p in baseProcs)
-        {
-            int pid = rng.Next(420, 18400);
-            double cpu = Math.Round(rng.NextDouble() * 4.5, 1);
-            int mem = p.MemBase + rng.Next(-8, 42);
-
-            list.Items.Add(new ListViewItem(
-                [p.Name, pid.ToString(), "Running", $"{cpu:0.0}%", $"{mem} MB", p.Owner]));
-        }
 
         var statusBar = new StatusStrip { BackColor = SystemColors.Control };
         statusBar.Items.Add(summary);
 
-        void RefreshMetrics()
+        if (fullSelf)
         {
-            double totalCpu = 0;
-            int totalMem = 0;
-
-            foreach (ListViewItem item in list.Items)
+            void RefreshLocalProcesses()
             {
-                double cpu = Math.Round(liveRng.NextDouble() * 3.8, 1);
-                totalCpu += cpu;
-                item.SubItems[3].Text = $"{cpu:0.0}%";
-
-                if (int.TryParse(item.SubItems[4].Text.Replace(" MB", ""), out int m))
-                    totalMem += m;
+                list.BeginUpdate();
+                try
+                {
+                    list.Items.Clear();
+                    var procs = Process.GetProcesses();
+                    long totalMb = 0;
+                    foreach (var p in procs.OrderByDescending(x => SafeWorkingSet(x)).Take(90))
+                    {
+                        long mb = SafeWorkingSet(p) / (1024 * 1024);
+                        totalMb += mb;
+                        int threads = SafeThreadCount(p);
+                        string state = SafeResponding(p) ? "Running" : "Not responding";
+                        list.Items.Add(new ListViewItem(
+                            [p.ProcessName + ".exe", p.Id.ToString(), state, threads.ToString(), $"{mb:N0} MB", Environment.UserName]));
+                        p.Dispose();
+                    }
+                    summary.Text = $"Local Processes: {procs.Length} (showing top {list.Items.Count})  |  Memory (shown): {totalMb:N0} MB";
+                }
+                finally
+                {
+                    list.EndUpdate();
+                }
             }
 
-            summary.Text = $"Processes: {list.Items.Count}  |  CPU: {Math.Min(99, (int)totalCpu)}%  |  Memory: {totalMem:N0} MB";
+            RefreshLocalProcesses();
+            tickTimer.Tick += (_, _) => RefreshLocalProcesses();
+            tickTimer.Start();
         }
+        else
+        {
+            string user = DeviceSeed.ExtractUser(device);
+            var rng = DeviceSeed.CreateRandom(device, "tasks_v1");
 
-        RefreshMetrics();
-        tickTimer.Tick += (_, _) => RefreshMetrics();
-        tickTimer.Start();
+            (string Name, string Owner, int MemBase)[] baseProcs =
+            [
+                ("explorer.exe", user, 94),
+                ("chrome.exe", user, 412),
+                ("msedge.exe", user, 245),
+                ("dwm.exe", "DWM-1", 68),
+                ("svchost.exe", "SYSTEM", 38),
+                ("RuntimeBroker.exe", user, 29),
+                ("SearchHost.exe", user, 54),
+                ("csrss.exe", "SYSTEM", 12),
+                ("lsass.exe", "SYSTEM", 19),
+                ("ShellExperienceHost.exe", user, 44),
+                ("SecurityHealthService.exe", "SYSTEM", 26),
+                ("spoolsv.exe", "SYSTEM", 17)
+            ];
+
+            foreach (var p in baseProcs)
+            {
+                int pid = rng.Next(420, 18400);
+                double cpu = Math.Round(rng.NextDouble() * 4.5, 1);
+                int mem = p.MemBase + rng.Next(-8, 42);
+
+                list.Items.Add(new ListViewItem(
+                    [p.Name, pid.ToString(), "Running", $"{cpu:0.0}%", $"{mem} MB", p.Owner]));
+            }
+
+            void RefreshMetrics()
+            {
+                double totalCpu = 0;
+                int totalMem = 0;
+
+                foreach (ListViewItem item in list.Items)
+                {
+                    double cpu = Math.Round(liveRng.NextDouble() * 3.8, 1);
+                    totalCpu += cpu;
+                    item.SubItems[3].Text = $"{cpu:0.0}%";
+
+                    if (int.TryParse(item.SubItems[4].Text.Replace(" MB", ""), out int m))
+                        totalMem += m;
+                }
+
+                summary.Text = $"Processes: {list.Items.Count}  |  CPU: {Math.Min(99, (int)totalCpu)}%  |  Memory: {totalMem:N0} MB";
+            }
+
+            RefreshMetrics();
+            tickTimer.Tick += (_, _) => RefreshMetrics();
+            tickTimer.Start();
+        }
 
         FormClosed += (_, _) =>
         {
@@ -4917,17 +5481,25 @@ internal sealed class TaskManagerWindow : Form
         Controls.Add(list);
         Controls.Add(statusBar);
     }
+
+    private static long SafeWorkingSet(Process p) { try { return p.WorkingSet64; } catch { return 0; } }
+    private static int SafeThreadCount(Process p) { try { return p.Threads.Count; } catch { return 0; } }
+    private static bool SafeResponding(Process p) { try { return p.Responding; } catch { return true; } }
 }
 
 internal sealed class StartupManagerWindow : Form
 {
     public StartupManagerWindow(Device device)
     {
+        bool fullSelf = device.SelfDesktop && device.FullSelf;
+
         UI.Style(
             this,
-            $"Startup Manager — {device.IP} ({device.UserPC})",
-            860,
-            460);
+            fullSelf
+                ? $"Startup Manager — {Environment.MachineName} (Local Full Self)"
+                : $"Startup Manager — {device.IP} ({device.UserPC})",
+            880,
+            470);
 
         Icon = VisualAssets.StartupIcon;
 
@@ -4940,28 +5512,36 @@ internal sealed class StartupManagerWindow : Form
             BorderStyle = BorderStyle.FixedSingle
         };
 
-        list.Columns.Add("Name", 175);
-        list.Columns.Add("Publisher", 155);
+        list.Columns.Add("Name", 185);
+        list.Columns.Add(fullSelf ? "Command / Target" : "Publisher", 260);
         list.Columns.Add("Status", 90);
         list.Columns.Add("Startup Impact", 105);
-        list.Columns.Add("Location", 280);
+        list.Columns.Add("Location", 230);
 
-        var rng = DeviceSeed.CreateRandom(device, "startup_v1");
-
-        (string Name, string Pub, string Impact, string Loc)[] items =
-        [
-            ("Microsoft OneDrive", "Microsoft Corporation", "High", @"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"),
-            ("Windows Security", "Microsoft Corporation", "Low", @"HKLM\Software\Microsoft\Windows\CurrentVersion\Run"),
-            ("Microsoft Edge Auto-Launch", "Microsoft Corporation", "Medium", @"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"),
-            ("Realtek HD Audio", "Realtek Semiconductor", "Low", @"HKLM\Software\Microsoft\Windows\CurrentVersion\Run"),
-            ("Microsoft Teams", "Microsoft Corporation", "High", @"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"),
-            ("Adobe Updater", "Adobe Inc.", "Medium", @"HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")
-        ];
-
-        foreach (var entry in items)
+        if (fullSelf)
         {
-            string state = rng.Next(4) == 0 ? "Disabled" : "Enabled";
-            list.Items.Add(new ListViewItem([entry.Name, entry.Pub, state, entry.Impact, entry.Loc]));
+            LoadRunKey(list, Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Run", "HKCU");
+            LoadRunKey(list, Registry.LocalMachine, @"Software\Microsoft\Windows\CurrentVersion\Run", "HKLM");
+        }
+        else
+        {
+            var rng = DeviceSeed.CreateRandom(device, "startup_v1");
+
+            (string Name, string Pub, string Impact, string Loc)[] items =
+            [
+                ("Microsoft OneDrive", "Microsoft Corporation", "High", @"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"),
+                ("Windows Security", "Microsoft Corporation", "Low", @"HKLM\Software\Microsoft\Windows\CurrentVersion\Run"),
+                ("Microsoft Edge Auto-Launch", "Microsoft Corporation", "Medium", @"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"),
+                ("Realtek HD Audio", "Realtek Semiconductor", "Low", @"HKLM\Software\Microsoft\Windows\CurrentVersion\Run"),
+                ("Microsoft Teams", "Microsoft Corporation", "High", @"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"),
+                ("Adobe Updater", "Adobe Inc.", "Medium", @"HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")
+            ];
+
+            foreach (var entry in items)
+            {
+                string state = rng.Next(4) == 0 ? "Disabled" : "Enabled";
+                list.Items.Add(new ListViewItem([entry.Name, entry.Pub, state, entry.Impact, entry.Loc]));
+            }
         }
 
         var bar = new FlowLayoutPanel
@@ -4990,17 +5570,38 @@ internal sealed class StartupManagerWindow : Form
         Controls.Add(list);
         Controls.Add(bar);
     }
+
+    private static void LoadRunKey(ListView list, RegistryKey root, string subPath, string hiveLabel)
+    {
+        try
+        {
+            using var key = root.OpenSubKey(subPath, writable: false);
+            if (key is null)
+                return;
+
+            foreach (string name in key.GetValueNames())
+            {
+                string val = key.GetValue(name)?.ToString() ?? "";
+                list.Items.Add(new ListViewItem([name, val, "Enabled", "Local", $@"{hiveLabel}\{subPath}"]));
+            }
+        }
+        catch { }
+    }
 }
 
 internal sealed class RegistryEditorWindow : Form
 {
     public RegistryEditorWindow(Device device)
     {
+        bool fullSelf = device.SelfDesktop && device.FullSelf;
+
         UI.Style(
             this,
-            $"Registry Editor — {device.IP} ({device.UserPC})",
-            900,
-            540);
+            fullSelf
+                ? $"Registry Editor — {Environment.MachineName} (Local Read-Only)"
+                : $"Registry Editor — {device.IP} ({device.UserPC})",
+            920,
+            550);
 
         Icon = VisualAssets.RegistryIcon;
 
@@ -5015,7 +5616,7 @@ internal sealed class RegistryEditorWindow : Form
         var split = new SplitContainer
         {
             Dock = DockStyle.Fill,
-            SplitterDistance = 260
+            SplitterDistance = 270
         };
 
         var tree = new TreeView
@@ -5036,77 +5637,158 @@ internal sealed class RegistryEditorWindow : Form
             BorderStyle = BorderStyle.FixedSingle
         };
 
-        values.Columns.Add("Name", 190);
-        values.Columns.Add("Type", 110);
-        values.Columns.Add("Data", 300);
+        values.Columns.Add("Name", 200);
+        values.Columns.Add("Type", 120);
+        values.Columns.Add("Data", 310);
 
-        var root = new TreeNode("Computer");
-        root.Nodes.Add("HKEY_CLASSES_ROOT");
-
-        var hkcu = new TreeNode("HKEY_CURRENT_USER");
-        var hkcuSw = new TreeNode("Software");
-        var hkcuMs = new TreeNode("Microsoft");
-        var hkcuWin = new TreeNode("Windows");
-        var hkcuCv = new TreeNode("CurrentVersion");
-        var hkcuRun = new TreeNode("Run");
-        hkcuCv.Nodes.Add(hkcuRun);
-        hkcuCv.Nodes.Add("Explorer");
-        hkcuWin.Nodes.Add(hkcuCv);
-        hkcuMs.Nodes.Add(hkcuWin);
-        hkcuSw.Nodes.Add(hkcuMs);
-        hkcu.Nodes.Add(hkcuSw);
-
-        var hklm = new TreeNode("HKEY_LOCAL_MACHINE");
-        hklm.Nodes.Add("HARDWARE");
-        hklm.Nodes.Add("SOFTWARE");
-        hklm.Nodes.Add("SYSTEM");
-
-        root.Nodes.Add(hkcu);
-        root.Nodes.Add(hklm);
-        root.Nodes.Add("HKEY_USERS");
-        root.Nodes.Add("HKEY_CURRENT_CONFIG");
-
-        tree.Nodes.Add(root);
-        root.Expand();
-        hkcu.Expand();
-        hkcuSw.Expand();
-        hkcuMs.Expand();
-        hkcuWin.Expand();
-        hkcuCv.Expand();
-
-        string user = DeviceSeed.ExtractUser(device);
-
-        void ShowValues(string path)
+        if (fullSelf)
         {
-            pathBar.Text = path;
-            values.Items.Clear();
-            values.Items.Add(new ListViewItem(["(Default)", "REG_SZ", "(value not set)"]));
+            var root = new TreeNode("Computer");
+            var hkcu = new TreeNode("HKEY_CURRENT_USER") { Tag = (Registry.CurrentUser, "") };
+            hkcu.Nodes.Add(new TreeNode("..."));
+            var hklm = new TreeNode("HKEY_LOCAL_MACHINE") { Tag = (Registry.LocalMachine, "") };
+            hklm.Nodes.Add(new TreeNode("..."));
+            root.Nodes.Add(hkcu);
+            root.Nodes.Add(hklm);
+            tree.Nodes.Add(root);
+            root.Expand();
 
-            if (path.EndsWith(@"\Run", StringComparison.OrdinalIgnoreCase))
+            tree.BeforeExpand += (_, e) =>
             {
-                values.Items.Add(new ListViewItem(["OneDrive", "REG_SZ", $@"""C:\Users\{user}\AppData\Local\Microsoft\OneDrive\OneDrive.exe"" /background"]));
-                values.Items.Add(new ListViewItem(["SecurityHealth", "REG_EXPAND_SZ", @"%windir%\system32\SecurityHealthSystray.exe"]));
-            }
-            else if (path.EndsWith(@"\Explorer", StringComparison.OrdinalIgnoreCase))
+                if (e.Node?.Tag is not ValueTuple<RegistryKey, string> info)
+                    return;
+
+                if (e.Node.Nodes.Count == 1 && e.Node.Nodes[0].Text == "...")
+                {
+                    e.Node.Nodes.Clear();
+                    try
+                    {
+                        using var key = string.IsNullOrEmpty(info.Item2)
+                            ? info.Item1
+                            : info.Item1.OpenSubKey(info.Item2, writable: false);
+                        if (key is null)
+                            return;
+
+                        foreach (string sub in key.GetSubKeyNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase).Take(80))
+                        {
+                            string subPath = string.IsNullOrEmpty(info.Item2) ? sub : info.Item2 + "\\" + sub;
+                            var child = new TreeNode(sub) { Tag = (info.Item1, subPath) };
+                            child.Nodes.Add(new TreeNode("..."));
+                            e.Node.Nodes.Add(child);
+                        }
+                    }
+                    catch { }
+                }
+            };
+
+            tree.AfterSelect += (_, e) =>
             {
-                values.Items.Add(new ListViewItem(["Logon User Name", "REG_SZ", user]));
-                values.Items.Add(new ListViewItem(["ShellState", "REG_BINARY", "24 00 00 00 3C 28 00 00"]));
-            }
-            else
-            {
-                values.Items.Add(new ListViewItem(["HostAddress", "REG_SZ", device.IP]));
-                values.Items.Add(new ListViewItem(["ClientOS", "REG_SZ", device.OS]));
-            }
+                if (e.Node is null)
+                    return;
+
+                pathBar.Text = e.Node.FullPath;
+                values.Items.Clear();
+
+                if (e.Node.Tag is not ValueTuple<RegistryKey, string> info)
+                    return;
+
+                try
+                {
+                    using var key = string.IsNullOrEmpty(info.Item2)
+                        ? info.Item1
+                        : info.Item1.OpenSubKey(info.Item2, writable: false);
+                    if (key is null)
+                        return;
+
+                    foreach (string name in key.GetValueNames())
+                    {
+                        string display = string.IsNullOrEmpty(name) ? "(Default)" : name;
+                        string kind = key.GetValueKind(name).ToString().ToUpperInvariant();
+                        object? raw = key.GetValue(name);
+                        string data = raw is byte[] bytes
+                            ? string.Join(" ", bytes.Take(16).Select(b => b.ToString("X2")))
+                            : (raw?.ToString() ?? "(value not set)");
+                        values.Items.Add(new ListViewItem([display, kind, data]));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    values.Items.Add(new ListViewItem(["(Access restricted)", "INFO", ex.Message]));
+                }
+            };
+
+            hkcu.Expand();
         }
-
-        tree.AfterSelect += (_, e) =>
+        else
         {
-            if (e.Node is not null)
-                ShowValues(e.Node.FullPath);
-        };
+            var root = new TreeNode("Computer");
+            root.Nodes.Add("HKEY_CLASSES_ROOT");
 
-        tree.SelectedNode = hkcuRun;
-        ShowValues(hkcuRun.FullPath);
+            var hkcu = new TreeNode("HKEY_CURRENT_USER");
+            var hkcuSw = new TreeNode("Software");
+            var hkcuMs = new TreeNode("Microsoft");
+            var hkcuWin = new TreeNode("Windows");
+            var hkcuCv = new TreeNode("CurrentVersion");
+            var hkcuRun = new TreeNode("Run");
+            hkcuCv.Nodes.Add(hkcuRun);
+            hkcuCv.Nodes.Add("Explorer");
+            hkcuWin.Nodes.Add(hkcuCv);
+            hkcuMs.Nodes.Add(hkcuWin);
+            hkcuSw.Nodes.Add(hkcuMs);
+            hkcu.Nodes.Add(hkcuSw);
+
+            var hklm = new TreeNode("HKEY_LOCAL_MACHINE");
+            hklm.Nodes.Add("HARDWARE");
+            hklm.Nodes.Add("SOFTWARE");
+            hklm.Nodes.Add("SYSTEM");
+
+            root.Nodes.Add(hkcu);
+            root.Nodes.Add(hklm);
+            root.Nodes.Add("HKEY_USERS");
+            root.Nodes.Add("HKEY_CURRENT_CONFIG");
+
+            tree.Nodes.Add(root);
+            root.Expand();
+            hkcu.Expand();
+            hkcuSw.Expand();
+            hkcuMs.Expand();
+            hkcuWin.Expand();
+            hkcuCv.Expand();
+
+            string user = DeviceSeed.ExtractUser(device);
+
+            void ShowValues(string path)
+            {
+                pathBar.Text = path;
+                values.Items.Clear();
+                values.Items.Add(new ListViewItem(["(Default)", "REG_SZ", "(value not set)"]));
+
+                if (path.EndsWith(@"\Run", StringComparison.OrdinalIgnoreCase))
+                {
+                    values.Items.Add(new ListViewItem(["OneDrive", "REG_SZ", $@"""C:\Users\{user}\AppData\Local\Microsoft\OneDrive\OneDrive.exe"" /background"]));
+                    values.Items.Add(new ListViewItem(["SecurityHealth", "REG_EXPAND_SZ", @"%windir%\system32\SecurityHealthSystray.exe"]));
+                }
+                else if (path.EndsWith(@"\Explorer", StringComparison.OrdinalIgnoreCase))
+                {
+                    values.Items.Add(new ListViewItem(["Logon User Name", "REG_SZ", user]));
+                    values.Items.Add(new ListViewItem(["ShellState", "REG_BINARY", "24 00 00 00 3C 28 00 00"]));
+                }
+                else
+                {
+                    values.Items.Add(new ListViewItem(["HostAddress", "REG_SZ", device.IP]));
+                    values.Items.Add(new ListViewItem(["ClientOS", "REG_SZ", device.OS]));
+                }
+            }
+
+            tree.AfterSelect += (_, e) =>
+            {
+                if (e.Node is not null)
+                    ShowValues(e.Node.FullPath);
+            };
+
+            tree.SelectedNode = hkcuRun;
+            ShowValues(hkcuRun.FullPath);
+        }
 
         split.Panel1.Controls.Add(tree);
         split.Panel2.Controls.Add(values);
@@ -5125,12 +5807,17 @@ internal sealed class ActivityMonitorWindow : Form
     private readonly ListBox feed = new();
     private readonly Label statsLabel = new();
     private readonly Random rng = new();
+    private long lastNetBytes;
 
     public ActivityMonitorWindow(Device device)
     {
+        bool fullSelf = device.SelfDesktop && device.FullSelf;
+
         UI.Style(
             this,
-            $"Activity Monitor — {device.IP} ({device.UserPC})",
+            fullSelf
+                ? $"Activity Monitor — {Environment.MachineName} (Local Full Self)"
+                : $"Activity Monitor — {device.IP} ({device.UserPC})",
             820,
             520);
 
@@ -5138,9 +5825,12 @@ internal sealed class ActivityMonitorWindow : Form
 
         for (int i = 0; i < 40; i++)
         {
-            cpuHistory.Enqueue(rng.Next(8, 35));
-            netHistory.Enqueue(rng.Next(5, 40));
+            cpuHistory.Enqueue(fullSelf ? 0 : rng.Next(8, 35));
+            netHistory.Enqueue(fullSelf ? 0 : rng.Next(5, 40));
         }
+
+        if (fullSelf)
+            lastNetBytes = GetLocalNetworkBytes();
 
         statsLabel.Dock = DockStyle.Top;
         statsLabel.Height = 32;
@@ -5172,17 +5862,34 @@ internal sealed class ActivityMonitorWindow : Form
 
         void Step()
         {
-            int cpu = rng.Next(6, 48);
-            int net = rng.Next(4, 65);
+            int metric1;
+            int netKb;
+
+            if (fullSelf)
+            {
+                int procCount = Process.GetProcesses().Length;
+                metric1 = Math.Clamp(procCount / 3, 5, 100);
+                long nowBytes = GetLocalNetworkBytes();
+                netKb = (int)Math.Clamp((nowBytes - lastNetBytes) / 1024, 0, 100);
+                lastNetBytes = nowBytes;
+
+                statsLabel.Text = $"Local PC: {Environment.MachineName}  |  Processes: {procCount}  |  Network: {netKb} KB/s  |  Cores: {Environment.ProcessorCount}";
+                feed.Items.Insert(0, $"{DateTime.Now:HH:mm:ss}  Local telemetry sampled ({procCount} processes, {netKb} KB/s)");
+            }
+            else
+            {
+                metric1 = rng.Next(6, 48);
+                netKb = rng.Next(4, 65);
+                statsLabel.Text = $"Host: {device.IP}  |  CPU: {metric1}%  |  Network: {netKb} KB/s  |  Status: {device.UserStatus}";
+                feed.Items.Insert(0, $"{DateTime.Now:HH:mm:ss}  {activities[rng.Next(activities.Length)]}");
+            }
 
             cpuHistory.Dequeue();
-            cpuHistory.Enqueue(cpu);
+            cpuHistory.Enqueue(metric1);
 
             netHistory.Dequeue();
-            netHistory.Enqueue(net);
+            netHistory.Enqueue(netKb);
 
-            statsLabel.Text = $"Host: {device.IP}  |  CPU: {cpu}%  |  Network: {net} KB/s  |  Status: {device.UserStatus}";
-            feed.Items.Insert(0, $"{DateTime.Now:HH:mm:ss}  {activities[rng.Next(activities.Length)]}");
             if (feed.Items.Count > 50)
                 feed.Items.RemoveAt(feed.Items.Count - 1);
 
@@ -5204,6 +5911,23 @@ internal sealed class ActivityMonitorWindow : Form
         Controls.Add(statsLabel);
     }
 
+    private static long GetLocalNetworkBytes()
+    {
+        long total = 0;
+        try
+        {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up)
+                    continue;
+                var stats = ni.GetIPv4Statistics();
+                total += stats.BytesReceived + stats.BytesSent;
+            }
+        }
+        catch { }
+        return total;
+    }
+
     private void DrawCharts(Graphics g, Rectangle bounds)
     {
         g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -5213,7 +5937,7 @@ internal sealed class ActivityMonitorWindow : Form
         var leftRect = new Rectangle(10, 12, halfW, bounds.Height - 24);
         var rightRect = new Rectangle(leftRect.Right + 10, 12, halfW, bounds.Height - 24);
 
-        DrawSingleChart(g, leftRect, "CPU Usage (%)", cpuHistory.ToArray(), Color.FromArgb(0, 120, 215));
+        DrawSingleChart(g, leftRect, "System Load (%)", cpuHistory.ToArray(), Color.FromArgb(0, 120, 215));
         DrawSingleChart(g, rightRect, "Network I/O (KB/s)", netHistory.ToArray(), Color.FromArgb(22, 163, 74));
     }
 
@@ -5260,16 +5984,48 @@ internal sealed class SupportPreviewWindow : Form
 {
     public SupportPreviewWindow(Device device)
     {
+        bool fullSelf = device.SelfDesktop && device.FullSelf;
+
         UI.Style(
             this,
-            $"Support Preview — {device.IP}",
-            520,
-            340);
+            fullSelf ? $"Support Preview — {Environment.MachineName} (Local Full Self)" : $"Support Preview — {device.IP}",
+            540,
+            360);
 
         Icon = VisualAssets.SupportIcon;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
+
+        string text;
+        if (fullSelf)
+        {
+            var uptime = TimeSpan.FromMilliseconds(Environment.TickCount64);
+            string drives = string.Join(", ", DriveInfo.GetDrives().Where(d => d.IsReady).Select(d => d.Name.TrimEnd('\\')));
+            text =
+                $"Local PC Support Overview (Full Self){Environment.NewLine}" +
+                $"----------------------------------------{Environment.NewLine}" +
+                $"Computer Name:     {Environment.MachineName}{Environment.NewLine}" +
+                $"Signed-In User:    {Environment.UserDomainName}\\{Environment.UserName}{Environment.NewLine}" +
+                $"Operating System:  {Environment.OSVersion}{Environment.NewLine}" +
+                $"CPU Cores:         {Environment.ProcessorCount}{Environment.NewLine}" +
+                $"System Uptime:     {(int)uptime.TotalHours}h {uptime.Minutes}m{Environment.NewLine}" +
+                $"Ready Drives:      {drives}{Environment.NewLine}{Environment.NewLine}" +
+                $"Support Channel:   Local Teaching Mode Active";
+        }
+        else
+        {
+            text =
+                $"Remote Support Session Overview{Environment.NewLine}" +
+                $"----------------------------------------{Environment.NewLine}" +
+                $"IP Address:        {device.IP}{Environment.NewLine}" +
+                $"User@PC:           {device.UserPC}{Environment.NewLine}" +
+                $"Operating System:  {device.OS}{Environment.NewLine}" +
+                $"Country:           {device.Country}{Environment.NewLine}" +
+                $"Account Type:      {device.AccountType}{Environment.NewLine}" +
+                $"Client Status:     {device.Status} ({device.UserStatus}){Environment.NewLine}{Environment.NewLine}" +
+                $"Support Channel:   Ready";
+        }
 
         var box = new TextBox
         {
@@ -5279,16 +6035,7 @@ internal sealed class SupportPreviewWindow : Form
             BackColor = Color.White,
             Font = new Font("Segoe UI", 9.5F),
             BorderStyle = BorderStyle.None,
-            Text =
-                $"Remote Support Session Overview{Environment.NewLine}" +
-                $"----------------------------------------{Environment.NewLine}" +
-                $"IP Address:        {device.IP}{Environment.NewLine}" +
-                $"User@PC:           {device.UserPC}{Environment.NewLine}" +
-                $"Operating System:  {device.OS}{Environment.NewLine}" +
-                $"Country:           {device.Country}{Environment.NewLine}" +
-                $"Account Type:      {device.AccountType}{Environment.NewLine}" +
-                $"Client Status:     {device.Status} ({device.UserStatus}){Environment.NewLine}{Environment.NewLine}" +
-                $"Support Channel:   Ready"
+            Text = text
         };
 
         var panel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16), BackColor = Color.White };
@@ -5723,7 +6470,7 @@ internal sealed class DeviceEditor : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 2,
-            RowCount = 19,
+            RowCount = 20,
             Padding = new Padding(16)
         };
 
@@ -5785,7 +6532,24 @@ internal sealed class DeviceEditor : Form
             0, 10);
         table.Controls.Add(selfToggle, 1, 10);
 
-        // Row 11: Show login screen toggle
+        // Row 11: Full Self toggle (only visible when Self is enabled)
+        var fullSelfRowStyle = new RowStyle(SizeType.Absolute, 32);
+        table.RowStyles.Add(fullSelfRowStyle);
+        var fullSelfLabel = new Label
+        {
+            Text = "Full Self:",
+            Anchor = AnchorStyles.Left,
+            AutoSize = true
+        };
+        var fullSelfToggle = new ToggleSwitch
+        {
+            Checked = (current?.SelfDesktop ?? false) && (current?.FullSelf ?? false),
+            Anchor = AnchorStyles.Left
+        };
+        table.Controls.Add(fullSelfLabel, 0, 11);
+        table.Controls.Add(fullSelfToggle, 1, 11);
+
+        // Row 12: Show login screen toggle
         table.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
         var loginToggle = new ToggleSwitch
         {
@@ -5794,10 +6558,10 @@ internal sealed class DeviceEditor : Form
         };
         table.Controls.Add(
             new Label { Text = "Show login screen:", Anchor = AnchorStyles.Left, AutoSize = true },
-            0, 11);
-        table.Controls.Add(loginToggle, 1, 11);
+            0, 12);
+        table.Controls.Add(loginToggle, 1, 12);
 
-        // Row 12: Close automatically toggle (only when login screen is enabled)
+        // Row 13: Close automatically toggle (only when login screen is enabled)
         var autoCloseRowStyle = new RowStyle(SizeType.Absolute, 32);
         table.RowStyles.Add(autoCloseRowStyle);
         var autoCloseLabel = new Label
@@ -5811,10 +6575,10 @@ internal sealed class DeviceEditor : Form
             Checked = current?.AutoCloseLogin ?? false,
             Anchor = AnchorStyles.Left
         };
-        table.Controls.Add(autoCloseLabel, 0, 12);
-        table.Controls.Add(autoCloseToggle, 1, 12);
+        table.Controls.Add(autoCloseLabel, 0, 13);
+        table.Controls.Add(autoCloseToggle, 1, 13);
 
-        // Row 13: Windows version (conditional)
+        // Row 14: Windows version (conditional)
         var versionRowStyle = new RowStyle(SizeType.Absolute, 32);
         table.RowStyles.Add(versionRowStyle);
         var versionLabel = new Label
@@ -5831,10 +6595,10 @@ internal sealed class DeviceEditor : Form
         versionCombo.Items.AddRange(["Windows 7", "Windows 10", "Windows 11"]);
         string initialVer = WallpaperStudio.NormalizeVersion(current?.LoginWindowsVersion);
         versionCombo.SelectedItem = initialVer;
-        table.Controls.Add(versionLabel, 0, 13);
-        table.Controls.Add(versionCombo, 1, 13);
+        table.Controls.Add(versionLabel, 0, 14);
+        table.Controls.Add(versionCombo, 1, 14);
 
-        // Row 14: Login screen name (conditional)
+        // Row 15: Login screen name (conditional)
         var loginNameRowStyle = new RowStyle(SizeType.Absolute, 32);
         table.RowStyles.Add(loginNameRowStyle);
         var loginNameLabel = new Label
@@ -5850,10 +6614,10 @@ internal sealed class DeviceEditor : Form
             MaxLength = 120,
             PlaceholderText = "Name shown on login screen"
         };
-        table.Controls.Add(loginNameLabel, 0, 14);
-        table.Controls.Add(loginNameBox, 1, 14);
+        table.Controls.Add(loginNameLabel, 0, 15);
+        table.Controls.Add(loginNameBox, 1, 15);
 
-        // Row 15: Login password (conditional)
+        // Row 16: Login password (conditional)
         var loginPwdRowStyle = new RowStyle(SizeType.Absolute, 32);
         table.RowStyles.Add(loginPwdRowStyle);
         var loginPwdLabel = new Label
@@ -5869,10 +6633,10 @@ internal sealed class DeviceEditor : Form
             MaxLength = 128,
             PlaceholderText = "Password for dummy login screen"
         };
-        table.Controls.Add(loginPwdLabel, 0, 15);
-        table.Controls.Add(loginPwdBox, 1, 15);
+        table.Controls.Add(loginPwdLabel, 0, 16);
+        table.Controls.Add(loginPwdBox, 1, 16);
 
-        // Row 16: Upload wallpaper (optional, conditional)
+        // Row 17: Upload wallpaper (optional, conditional)
         var wallpaperRowStyle = new RowStyle(SizeType.Absolute, 36);
         table.RowStyles.Add(wallpaperRowStyle);
         var wallpaperLabel = new Label
@@ -5946,10 +6710,10 @@ internal sealed class DeviceEditor : Form
         };
 
         wallpaperPanel.Controls.AddRange([uploadBtn, clearWallBtn, wallStatus]);
-        table.Controls.Add(wallpaperLabel, 0, 16);
-        table.Controls.Add(wallpaperPanel, 1, 16);
+        table.Controls.Add(wallpaperLabel, 0, 17);
+        table.Controls.Add(wallpaperPanel, 1, 17);
 
-        // Row 17: Note
+        // Row 18: Note
         table.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
         var note = new Label
         {
@@ -5957,10 +6721,10 @@ internal sealed class DeviceEditor : Form
             ForeColor = Color.DimGray,
             AutoSize = true
         };
-        table.Controls.Add(note, 0, 17);
+        table.Controls.Add(note, 0, 18);
         table.SetColumnSpan(note, 2);
 
-        // Row 18: Buttons
+        // Row 19: Buttons
         table.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
         var save = new Button { Text = "Save", AutoSize = true };
         var cancel = new Button
@@ -5976,30 +6740,38 @@ internal sealed class DeviceEditor : Form
             AutoSize = true
         };
         buttons.Controls.AddRange([save, cancel]);
-        table.Controls.Add(buttons, 1, 18);
+        table.Controls.Add(buttons, 1, 19);
 
-        void UpdateLoginOptionsVisibility()
+        void UpdateConditionalRows()
         {
-            bool show = loginToggle.Checked;
-            autoCloseLabel.Visible = autoCloseToggle.Visible = show;
-            versionLabel.Visible = versionCombo.Visible = show;
-            loginNameLabel.Visible = loginNameBox.Visible = show;
-            loginPwdLabel.Visible = loginPwdBox.Visible = show;
-            wallpaperLabel.Visible = wallpaperPanel.Visible = show;
+            bool showFullSelf = selfToggle.Checked;
+            if (!showFullSelf)
+                fullSelfToggle.Checked = false;
+            fullSelfLabel.Visible = fullSelfToggle.Visible = showFullSelf;
+            fullSelfRowStyle.Height = showFullSelf ? 32 : 0;
 
-            autoCloseRowStyle.Height = show ? 32 : 0;
-            versionRowStyle.Height = show ? 32 : 0;
-            loginNameRowStyle.Height = show ? 32 : 0;
-            loginPwdRowStyle.Height = show ? 32 : 0;
-            wallpaperRowStyle.Height = show ? 36 : 0;
+            bool showLogin = loginToggle.Checked;
+            autoCloseLabel.Visible = autoCloseToggle.Visible = showLogin;
+            versionLabel.Visible = versionCombo.Visible = showLogin;
+            loginNameLabel.Visible = loginNameBox.Visible = showLogin;
+            loginPwdLabel.Visible = loginPwdBox.Visible = showLogin;
+            wallpaperLabel.Visible = wallpaperPanel.Visible = showLogin;
 
-            ClientSize = new Size(524, show ? 652 : 488);
+            autoCloseRowStyle.Height = showLogin ? 32 : 0;
+            versionRowStyle.Height = showLogin ? 32 : 0;
+            loginNameRowStyle.Height = showLogin ? 32 : 0;
+            loginPwdRowStyle.Height = showLogin ? 32 : 0;
+            wallpaperRowStyle.Height = showLogin ? 36 : 0;
+
+            int height = 488 + (showFullSelf ? 32 : 0) + (showLogin ? 164 : 0);
+            ClientSize = new Size(524, height);
         }
 
-        loginToggle.CheckedChanged += (_, _) => UpdateLoginOptionsVisibility();
+        selfToggle.CheckedChanged += (_, _) => UpdateConditionalRows();
+        loginToggle.CheckedChanged += (_, _) => UpdateConditionalRows();
 
         Controls.Add(table);
-        UpdateLoginOptionsVisibility();
+        UpdateConditionalRows();
 
         AcceptButton = save;
         CancelButton = cancel;
@@ -6034,6 +6806,7 @@ internal sealed class DeviceEditor : Form
                 AccountType = v[8],
                 Glitch = glitchToggle.Checked,
                 SelfDesktop = selfToggle.Checked,
+                FullSelf = selfToggle.Checked && fullSelfToggle.Checked,
                 ShowLoginScreen = loginToggle.Checked,
                 AutoCloseLogin = loginToggle.Checked && autoCloseToggle.Checked,
                 LoginWindowsVersion = versionCombo.SelectedItem?.ToString() ?? "Windows 10",
