@@ -357,6 +357,8 @@ public sealed class Device
     public string LoginDisplayName { get; set; } = "";
     public string LoginPassword { get; set; } = "Bradon123";
     public string LoginWallpaperPath { get; set; } = "";
+    public bool ShowDesktop { get; set; } = false;
+    public bool CloseDesktopAfter20s { get; set; } = false;
 
     public string[] Values() =>
         [IP, Tag, UserPC, Version, Status,
@@ -2622,7 +2624,8 @@ internal sealed class ConnectedClientWindow : Form
         Login,
         Sleeping,
         PowerAction,
-        SelfDesktop
+        SelfDesktop,
+        SimulatedDesktop
     }
 
     private enum ActiveFlyout
@@ -2644,6 +2647,8 @@ internal sealed class ConnectedClientWindow : Form
     private readonly System.Windows.Forms.Timer? selfRevealTimer;
     private readonly System.Windows.Forms.Timer? selfCaptureTimer;
     private readonly System.Windows.Forms.Timer? welcomeDoneTimer;
+    private readonly System.Windows.Forms.Timer? desktopRevealTimer;
+    private readonly System.Windows.Forms.Timer? desktopCloseTimer;
     private readonly System.Windows.Forms.Timer powerActionTimer = new() { Interval = 1800 };
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly Random lagRng = new();
@@ -2651,6 +2656,8 @@ internal sealed class ConnectedClientWindow : Form
     private readonly bool selfDesktopMode;
     private readonly bool showLoginMode;
     private readonly bool autoCloseLogin;
+    private readonly bool showDesktopMode;
+    private readonly bool closeDesktopAfter20s;
     private readonly string winVersion;
     private readonly string displayName;
 
@@ -2673,6 +2680,13 @@ internal sealed class ConnectedClientWindow : Form
     private Bitmap? selfFrame;
     private Rectangle selfDisconnectRect;
     private bool hoverSelfDisconnect;
+    private List<DummyFileEngine.DummyEntry> desktopEntries = [];
+    private bool showDesktopErrorDialog;
+    private Rectangle desktopDialogRect;
+    private Rectangle desktopDialogOkRect;
+    private Rectangle desktopDialogCloseRect;
+    private bool hoverDialogOk;
+    private bool hoverDialogClose;
 
     private readonly TextBox passwordBox = new();
 
@@ -2698,6 +2712,8 @@ internal sealed class ConnectedClientWindow : Form
         selfDesktopMode = device.SelfDesktop;
         showLoginMode = device.ShowLoginScreen;
         autoCloseLogin = device.AutoCloseLogin;
+        showDesktopMode = device.ShowDesktop;
+        closeDesktopAfter20s = device.ShowDesktop && device.CloseDesktopAfter20s;
         winVersion = WallpaperStudio.NormalizeVersion(device.LoginWindowsVersion);
         displayName = string.IsNullOrWhiteSpace(device.LoginDisplayName)
             ? DeviceSeed.ExtractUser(device)
@@ -2799,13 +2815,16 @@ internal sealed class ConnectedClientWindow : Form
                 };
             }
 
-            if (selfDesktopMode)
+            if (selfDesktopMode || showDesktopMode)
             {
                 welcomeDoneTimer = new System.Windows.Forms.Timer { Interval = 1800 };
                 welcomeDoneTimer.Tick += (_, _) =>
                 {
                     welcomeDoneTimer.Stop();
-                    EnterSelfDesktop();
+                    if (selfDesktopMode)
+                        EnterSelfDesktop();
+                    else
+                        EnterSimulatedDesktop();
                 };
             }
 
@@ -2841,6 +2860,15 @@ internal sealed class ConnectedClientWindow : Form
                 EnterSelfDesktop();
             };
         }
+        else if (showDesktopMode)
+        {
+            desktopRevealTimer = new System.Windows.Forms.Timer { Interval = 2500 };
+            desktopRevealTimer.Tick += (_, _) =>
+            {
+                desktopRevealTimer.Stop();
+                EnterSimulatedDesktop();
+            };
+        }
         else if (glitchMode)
         {
             glitchExitTimer = new System.Windows.Forms.Timer { Interval = 15_000 };
@@ -2853,15 +2881,27 @@ internal sealed class ConnectedClientWindow : Form
             };
         }
 
+        if (showDesktopMode && closeDesktopAfter20s)
+        {
+            desktopCloseTimer = new System.Windows.Forms.Timer { Interval = 20_000 };
+            desktopCloseTimer.Tick += (_, _) =>
+            {
+                desktopCloseTimer.Stop();
+                if (!IsDisposed)
+                    Close();
+            };
+        }
+
         Shown += (_, _) =>
         {
             animTimer.Start();
             delayTimer.Start();
             loginRevealTimer?.Start();
             selfRevealTimer?.Start();
+            desktopRevealTimer?.Start();
             glitchExitTimer?.Start();
 
-            if (showLoginMode)
+            if (showLoginMode || showDesktopMode)
             {
                 _ = Task.Run(async () =>
                 {
@@ -2878,7 +2918,7 @@ internal sealed class ConnectedClientWindow : Form
                             resolvedOnlineWallpaperPath = path;
                             wallpaperCache?.Dispose();
                             wallpaperCache = null;
-                            if (phase == ScreenPhase.Login)
+                            if (phase == ScreenPhase.Login || phase == ScreenPhase.SimulatedDesktop)
                                 Invalidate();
                         });
                     }
@@ -2916,6 +2956,12 @@ internal sealed class ConnectedClientWindow : Form
                 Invalidate();
                 e.Handled = true;
             }
+            else if (phase == ScreenPhase.SimulatedDesktop && showDesktopErrorDialog &&
+                     (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Escape))
+            {
+                Close();
+                e.Handled = true;
+            }
         };
 
         MouseClick += (_, e) => HandleLoginClick(e.Location);
@@ -2945,6 +2991,10 @@ internal sealed class ConnectedClientWindow : Form
             selfCaptureTimer?.Dispose();
             welcomeDoneTimer?.Stop();
             welcomeDoneTimer?.Dispose();
+            desktopRevealTimer?.Stop();
+            desktopRevealTimer?.Dispose();
+            desktopCloseTimer?.Stop();
+            desktopCloseTimer?.Dispose();
             wallpaperCache?.Dispose();
             selfFrame?.Dispose();
         };
@@ -3148,6 +3198,29 @@ internal sealed class ConnectedClientWindow : Form
         Invalidate();
     }
 
+    private void EnterSimulatedDesktop()
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+
+        animTimer.Stop();
+        delayTimer.Stop();
+        loginLagTimer?.Stop();
+        loginCloseTimer?.Stop();
+        desktopRevealTimer?.Stop();
+        phase = ScreenPhase.SimulatedDesktop;
+        passwordBox.Visible = false;
+        flyout = ActiveFlyout.None;
+        showDesktopErrorDialog = false;
+        hoverDialogOk = false;
+        hoverDialogClose = false;
+        desktopEntries = DummyFileEngine.BuildEntries(device);
+        EnsureWallpaper();
+        desktopCloseTimer?.Stop();
+        desktopCloseTimer?.Start();
+        Invalidate();
+    }
+
     private void CaptureLocalScreenFrame()
     {
         try
@@ -3178,6 +3251,22 @@ internal sealed class ConnectedClientWindow : Form
 
     private void HandleLoginClick(Point pt)
     {
+        if (phase == ScreenPhase.SimulatedDesktop)
+        {
+            if (!showDesktopErrorDialog)
+            {
+                showDesktopErrorDialog = true;
+                hoverDialogOk = false;
+                hoverDialogClose = false;
+                Invalidate();
+                return;
+            }
+
+            if (desktopDialogOkRect.Contains(pt) || desktopDialogCloseRect.Contains(pt))
+                Close();
+            return;
+        }
+
         if (phase == ScreenPhase.SelfDesktop)
         {
             if (selfDisconnectRect.Contains(pt))
@@ -3247,6 +3336,27 @@ internal sealed class ConnectedClientWindow : Form
 
     private void HandleLoginHover(Point pt)
     {
+        if (phase == ScreenPhase.SimulatedDesktop)
+        {
+            if (showDesktopErrorDialog)
+            {
+                bool hovOk = desktopDialogOkRect.Contains(pt);
+                bool hovX = desktopDialogCloseRect.Contains(pt);
+                Cursor = (hovOk || hovX) ? Cursors.Hand : Cursors.Default;
+                if (hovOk != hoverDialogOk || hovX != hoverDialogClose)
+                {
+                    hoverDialogOk = hovOk;
+                    hoverDialogClose = hovX;
+                    Invalidate();
+                }
+            }
+            else
+            {
+                Cursor = Cursors.Default;
+            }
+            return;
+        }
+
         if (phase == ScreenPhase.SelfDesktop)
         {
             bool hov = selfDisconnectRect.Contains(pt);
@@ -3468,10 +3578,349 @@ internal sealed class ConnectedClientWindow : Form
                 PaintSelfDesktop(g);
                 break;
 
+            case ScreenPhase.SimulatedDesktop:
+                PaintSimulatedDesktop(g);
+                break;
+
             default:
                 PaintLoginScreen(g);
                 break;
         }
+    }
+
+    private void PaintSimulatedDesktop(Graphics g)
+    {
+        EnsureWallpaper();
+
+        int w = ClientSize.Width;
+        int h = ClientSize.Height;
+
+        if (wallpaperCache is not null)
+        {
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(wallpaperCache, 0, 0, w, h);
+        }
+        else
+        {
+            g.Clear(WindowsBlue);
+        }
+
+        int taskbarH = winVersion == "Windows 11" ? 44 : (winVersion == "Windows 7" ? 38 : 40);
+        int usableH = Math.Max(80, h - taskbarH);
+
+        // Paint desktop icons in vertical columns: Recycle Bin first, then exact File Manager entries
+        const int cellW = 84;
+        const int cellH = 86;
+        const int padX = 12;
+        const int padY = 12;
+        int maxRows = Math.Max(1, (usableH - padY * 2) / cellH);
+
+        int totalIcons = 1 + desktopEntries.Count;
+        using var labelFont = new Font("Segoe UI", 8.2F, FontStyle.Regular);
+        using var labelSf = new StringFormat
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Near,
+            Trimming = StringTrimming.EllipsisCharacter
+        };
+
+        for (int i = 0; i < totalIcons; i++)
+        {
+            int col = i / maxRows;
+            int row = i % maxRows;
+            int cx = padX + col * cellW;
+            int cy = padY + row * cellH;
+            if (cx + cellW > w - 8)
+                break;
+
+            Rectangle iconBox = new Rectangle(cx + (cellW - 34) / 2, cy + 4, 34, 34);
+            Rectangle textBox = new Rectangle(cx + 2, cy + 42, cellW - 4, 36);
+
+            string label;
+            if (i == 0)
+            {
+                DrawRecycleBinIcon(g, iconBox);
+                label = "Recycle Bin";
+            }
+            else
+            {
+                var entry = desktopEntries[i - 1];
+                label = entry.Name;
+                Image? iconImg = VisualAssets.FileIcons.Images.ContainsKey(entry.IconKey)
+                    ? VisualAssets.FileIcons.Images[entry.IconKey]
+                    : VisualAssets.FileIcons.Images["txt"];
+                if (iconImg is not null)
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(iconImg, iconBox);
+                }
+            }
+
+            // Crisp shadowed white desktop label
+            using var shadowBr = new SolidBrush(Color.FromArgb(185, 0, 0, 0));
+            Rectangle shadowRect = new Rectangle(textBox.X + 1, textBox.Y + 1, textBox.Width, textBox.Height);
+            g.DrawString(label, labelFont, shadowBr, shadowRect, labelSf);
+            g.DrawString(label, labelFont, Brushes.White, textBox, labelSf);
+        }
+
+        PaintSimulatedTaskbar(g, w, h, taskbarH);
+
+        if (showDesktopErrorDialog)
+            PaintDesktopErrorDialog(g, w, h);
+    }
+
+    private static void DrawRecycleBinIcon(Graphics g, Rectangle r)
+    {
+        int x = r.X + 4;
+        int y = r.Y + 3;
+        int bw = r.Width - 8;
+        int bh = r.Height - 6;
+
+        // Subtle glass bin body
+        PointF[] body =
+        [
+            new(x + 2, y + 6),
+            new(x + bw - 2, y + 6),
+            new(x + bw - 5, y + bh),
+            new(x + 5, y + bh)
+        ];
+        using (var br = new LinearGradientBrush(
+            new Rectangle(x, y + 6, bw, bh),
+            Color.FromArgb(235, 224, 240, 255),
+            Color.FromArgb(225, 165, 200, 232),
+            LinearGradientMode.Vertical))
+        {
+            g.FillPolygon(br, body);
+        }
+        using (var pen = new Pen(Color.FromArgb(200, 96, 136, 175), 1.3f))
+            g.DrawPolygon(pen, body);
+
+        // Rim / lid
+        using (var rimBr = new SolidBrush(Color.FromArgb(240, 210, 230, 248)))
+            g.FillRectangle(rimBr, x, y + 3, bw, 4);
+        using (var rimPen = new Pen(Color.FromArgb(200, 88, 126, 165), 1.2f))
+            g.DrawRectangle(rimPen, x, y + 3, bw, 4);
+
+        // Recycle green accent badge in center
+        using var greenPen = new Pen(Color.FromArgb(230, 34, 139, 64), 1.8f);
+        int cx = x + bw / 2;
+        int cy = y + 16;
+        g.DrawArc(greenPen, cx - 5, cy - 5, 10, 10, 20, 95);
+        g.DrawArc(greenPen, cx - 5, cy - 5, 10, 10, 140, 95);
+        g.DrawArc(greenPen, cx - 5, cy - 5, 10, 10, 260, 95);
+    }
+
+    private void PaintSimulatedTaskbar(Graphics g, int w, int h, int taskbarH)
+    {
+        int ty = h - taskbarH;
+        string timeText = DateTime.Now.ToString("h:mm tt");
+        string dateText = DateTime.Now.ToString("M/d/yyyy");
+
+        if (winVersion == "Windows 11")
+        {
+            using (var bg = new SolidBrush(Color.FromArgb(230, 24, 28, 36)))
+                g.FillRectangle(bg, 0, ty, w, taskbarH);
+            using (var topLine = new Pen(Color.FromArgb(55, 255, 255, 255)))
+                g.DrawLine(topLine, 0, ty, w, ty);
+
+            // Centered Win11 Start + Search + Explorer + Browser icons
+            int groupW = 160;
+            int gx = (w - groupW) / 2;
+            int iy = ty + (taskbarH - 22) / 2;
+
+            // Win11 4-pane blue Start logo
+            using (var paneBr = new SolidBrush(Color.FromArgb(0, 164, 239)))
+            {
+                g.FillRectangle(paneBr, gx + 2, iy + 2, 8, 8);
+                g.FillRectangle(paneBr, gx + 12, iy + 2, 8, 8);
+                g.FillRectangle(paneBr, gx + 2, iy + 12, 8, 8);
+                g.FillRectangle(paneBr, gx + 12, iy + 12, 8, 8);
+            }
+
+            // Search icon
+            using (var sp = new Pen(Color.FromArgb(225, 232, 240), 1.8f))
+            {
+                g.DrawEllipse(sp, gx + 42, iy + 3, 12, 12);
+                g.DrawLine(sp, gx + 52, iy + 13, gx + 57, iy + 18);
+            }
+
+            // File Explorer pinned icon
+            using (var folderBr = new SolidBrush(Color.FromArgb(245, 198, 66)))
+            {
+                g.FillRectangle(folderBr, gx + 80, iy + 4, 20, 14);
+                g.FillRectangle(folderBr, gx + 80, iy + 2, 9, 4);
+            }
+            using (var clipBr = new SolidBrush(Color.FromArgb(46, 134, 222)))
+                g.FillRectangle(clipBr, gx + 86, iy + 14, 8, 4);
+
+            // Browser orb pinned icon
+            using (var orbBr = new SolidBrush(Color.FromArgb(14, 165, 233)))
+                g.FillEllipse(orbBr, gx + 120, iy + 2, 18, 18);
+            using (var innerBr = new SolidBrush(Color.FromArgb(34, 197, 94)))
+                g.FillPie(innerBr, gx + 120, iy + 2, 18, 18, 190, 150);
+        }
+        else if (winVersion == "Windows 7")
+        {
+            using (var bg = new LinearGradientBrush(
+                new Rectangle(0, ty, w, taskbarH),
+                Color.FromArgb(220, 48, 84, 128),
+                Color.FromArgb(238, 18, 36, 62),
+                LinearGradientMode.Vertical))
+            {
+                g.FillRectangle(bg, 0, ty, w, taskbarH);
+            }
+            using (var topLine = new Pen(Color.FromArgb(150, 190, 220, 250)))
+                g.DrawLine(topLine, 0, ty, w, ty);
+
+            // Windows 7 Start Orb
+            Rectangle orb = new Rectangle(8, ty + 3, 32, 32);
+            using (var orbBg = new LinearGradientBrush(orb, Color.FromArgb(72, 164, 235), Color.FromArgb(15, 58, 118), LinearGradientMode.Vertical))
+                g.FillEllipse(orbBg, orb);
+            using (var orbRim = new Pen(Color.FromArgb(200, 215, 238, 255), 1.3f))
+                g.DrawEllipse(orbRim, orb);
+
+            using (var rBr = new SolidBrush(Color.FromArgb(242, 80, 34)))
+                g.FillRectangle(rBr, orb.X + 9, orb.Y + 9, 6, 6);
+            using (var gBr = new SolidBrush(Color.FromArgb(127, 186, 0)))
+                g.FillRectangle(gBr, orb.X + 17, orb.Y + 9, 6, 6);
+            using (var bBr = new SolidBrush(Color.FromArgb(0, 164, 239)))
+                g.FillRectangle(bBr, orb.X + 9, orb.Y + 17, 6, 6);
+            using (var yBr = new SolidBrush(Color.FromArgb(255, 185, 0)))
+                g.FillRectangle(yBr, orb.X + 17, orb.Y + 17, 6, 6);
+
+            // Pinned Explorer icon
+            using (var folderBr = new SolidBrush(Color.FromArgb(245, 198, 66)))
+                g.FillRectangle(folderBr, 56, ty + 10, 20, 16);
+        }
+        else
+        {
+            // Windows 10 taskbar
+            using (var bg = new SolidBrush(Color.FromArgb(240, 18, 20, 24)))
+                g.FillRectangle(bg, 0, ty, w, taskbarH);
+
+            // Left Windows 10 Start icon
+            using (var wBr = new SolidBrush(Color.White))
+            {
+                g.FillRectangle(wBr, 14, ty + 12, 7, 7);
+                g.FillRectangle(wBr, 23, ty + 12, 7, 7);
+                g.FillRectangle(wBr, 14, ty + 21, 7, 7);
+                g.FillRectangle(wBr, 23, ty + 21, 7, 7);
+            }
+
+            // White search box
+            Rectangle searchBox = new Rectangle(46, ty + 4, Math.Min(210, Math.Max(110, w / 4)), taskbarH - 8);
+            g.FillRectangle(Brushes.White, searchBox);
+            using (var sp = new Pen(Color.FromArgb(90, 90, 90), 1.4f))
+            {
+                g.DrawEllipse(sp, searchBox.X + 10, searchBox.Y + 9, 10, 10);
+                g.DrawLine(sp, searchBox.X + 18, searchBox.Y + 18, searchBox.X + 22, searchBox.Y + 22);
+            }
+            using (var sf = new Font("Segoe UI", 8.8F))
+            using (var sb = new SolidBrush(Color.FromArgb(95, 95, 95)))
+                g.DrawString("Type here to search", sf, sb, searchBox.X + 30, searchBox.Y + 7);
+
+            // Pinned Explorer icon
+            int px = searchBox.Right + 16;
+            using (var folderBr = new SolidBrush(Color.FromArgb(245, 198, 66)))
+                g.FillRectangle(folderBr, px, ty + 12, 20, 15);
+            using (var orbBr = new SolidBrush(Color.FromArgb(14, 165, 233)))
+                g.FillEllipse(orbBr, px + 36, ty + 11, 18, 18);
+        }
+
+        // System tray + clock on right
+        Rectangle clockRect = new Rectangle(w - 86, ty + 4, 78, taskbarH - 8);
+        using (var trayFont = new Font("Segoe UI", 8.0F))
+        using (var traySf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+        {
+            g.DrawString($"{timeText}
+{dateText}", trayFont, Brushes.White, clockRect, traySf);
+        }
+
+        // Network & volume mini icons in tray
+        int trayX = w - 124;
+        int trayY = ty + (taskbarH - 16) / 2;
+        if (!TryDrawNativeIcon(g, "", new Rectangle(trayX, trayY, 18, 16), Color.White, 13f))
+        {
+            using var p = new Pen(Color.White, 1.3f);
+            g.DrawArc(p, trayX + 2, trayY + 2, 12, 12, 225, 90);
+        }
+    }
+
+    private void PaintDesktopErrorDialog(Graphics g, int w, int h)
+    {
+        // Subtle dim backdrop
+        using (var dim = new SolidBrush(Color.FromArgb(75, 0, 0, 0)))
+            g.FillRectangle(dim, 0, 0, w, h);
+
+        int dw = Math.Min(396, w - 40);
+        int dh = 154;
+        int dx = (w - dw) / 2;
+        int dy = (h - dh) / 2;
+        desktopDialogRect = new Rectangle(dx, dy, dw, dh);
+
+        // Soft drop shadow
+        using (var sh = new SolidBrush(Color.FromArgb(95, 0, 0, 0)))
+            g.FillRectangle(sh, dx + 4, dy + 6, dw, dh);
+
+        // Main white dialog body
+        g.FillRectangle(Brushes.White, desktopDialogRect);
+
+        // Footer bar
+        Rectangle footerRect = new Rectangle(dx, dy + dh - 48, dw, 48);
+        using (var footerBr = new SolidBrush(Color.FromArgb(240, 240, 240)))
+            g.FillRectangle(footerBr, footerRect);
+        using (var divPen = new Pen(Color.FromArgb(223, 223, 223)))
+            g.DrawLine(divPen, dx, footerRect.Top, dx + dw, footerRect.Top);
+
+        // Title bar
+        Rectangle titleRect = new Rectangle(dx, dy, dw, 32);
+        using (var titleFont = new Font("Segoe UI", 9.5F, FontStyle.Regular))
+            g.DrawString("Windows", titleFont, Brushes.Black, dx + 12, dy + 8);
+
+        // Close 'X' button
+        desktopDialogCloseRect = new Rectangle(dx + dw - 38, dy + 1, 37, 30);
+        if (hoverDialogClose)
+        {
+            using var redBr = new SolidBrush(Color.FromArgb(232, 17, 35));
+            g.FillRectangle(redBr, desktopDialogCloseRect);
+        }
+        using (var xPen = new Pen(hoverDialogClose ? Color.White : Color.FromArgb(80, 80, 80), 1.3f))
+        {
+            int cx = desktopDialogCloseRect.X + desktopDialogCloseRect.Width / 2;
+            int cy = desktopDialogCloseRect.Y + desktopDialogCloseRect.Height / 2;
+            g.DrawLine(xPen, cx - 4, cy - 4, cx + 4, cy + 4);
+            g.DrawLine(xPen, cx + 4, cy - 4, cx - 4, cy + 4);
+        }
+
+        // Red error circle with white X
+        Rectangle errIcon = new Rectangle(dx + 22, dy + 50, 34, 34);
+        using (var errBr = new SolidBrush(Color.FromArgb(216, 40, 40)))
+            g.FillEllipse(errBr, errIcon);
+        using (var errX = new Pen(Color.White, 2.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        {
+            g.DrawLine(errX, errIcon.X + 10, errIcon.Y + 10, errIcon.Right - 10, errIcon.Bottom - 10);
+            g.DrawLine(errX, errIcon.Right - 10, errIcon.Y + 10, errIcon.X + 10, errIcon.Bottom - 10);
+        }
+
+        // Exact requested message text
+        Rectangle msgRect = new Rectangle(errIcon.Right + 16, dy + 48, dw - (errIcon.Right - dx) - 30, 46);
+        using (var msgFont = new Font("Segoe UI", 9.8F, FontStyle.Regular))
+        using (var msgSf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
+            g.DrawString("Unexpected external activity detected", msgFont, Brushes.Black, msgRect, msgSf);
+
+        // Reactive OK button
+        desktopDialogOkRect = new Rectangle(dx + dw - 96, dy + dh - 36, 80, 26);
+        using (var okBg = new SolidBrush(hoverDialogOk ? Color.FromArgb(229, 241, 251) : Color.FromArgb(225, 225, 225)))
+            g.FillRectangle(okBg, desktopDialogOkRect);
+        using (var okBorder = new Pen(Color.FromArgb(0, 120, 215), hoverDialogOk ? 1.8f : 1.4f))
+            g.DrawRectangle(okBorder, desktopDialogOkRect);
+        using (var okFont = new Font("Segoe UI", 9.0F, FontStyle.Regular))
+        using (var okSf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            g.DrawString("OK", okFont, Brushes.Black, desktopDialogOkRect, okSf);
+
+        // Outer crisp window border
+        using (var borderPen = new Pen(Color.FromArgb(0, 120, 215), 1.2f))
+            g.DrawRectangle(borderPen, desktopDialogRect);
     }
 
     private void PaintSelfDesktop(Graphics g)
@@ -6470,7 +6919,7 @@ internal sealed class DeviceEditor : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 2,
-            RowCount = 20,
+            RowCount = 22,
             Padding = new Padding(16)
         };
 
@@ -6713,7 +7162,36 @@ internal sealed class DeviceEditor : Form
         table.Controls.Add(wallpaperLabel, 0, 17);
         table.Controls.Add(wallpaperPanel, 1, 17);
 
-        // Row 18: Note
+        // Row 18: Show desktop toggle
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+        var showDesktopToggle = new ToggleSwitch
+        {
+            Checked = current?.ShowDesktop ?? false,
+            Anchor = AnchorStyles.Left
+        };
+        table.Controls.Add(
+            new Label { Text = "Show desktop:", Anchor = AnchorStyles.Left, AutoSize = true },
+            0, 18);
+        table.Controls.Add(showDesktopToggle, 1, 18);
+
+        // Row 19: Close after 20 seconds toggle (only visible when Show desktop is enabled)
+        var closeDesktop20sRowStyle = new RowStyle(SizeType.Absolute, 32);
+        table.RowStyles.Add(closeDesktop20sRowStyle);
+        var closeDesktop20sLabel = new Label
+        {
+            Text = "Close after 20 seconds:",
+            Anchor = AnchorStyles.Left,
+            AutoSize = true
+        };
+        var closeDesktop20sToggle = new ToggleSwitch
+        {
+            Checked = (current?.ShowDesktop ?? false) && (current?.CloseDesktopAfter20s ?? false),
+            Anchor = AnchorStyles.Left
+        };
+        table.Controls.Add(closeDesktop20sLabel, 0, 19);
+        table.Controls.Add(closeDesktop20sToggle, 1, 19);
+
+        // Row 20: Note
         table.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
         var note = new Label
         {
@@ -6721,10 +7199,10 @@ internal sealed class DeviceEditor : Form
             ForeColor = Color.DimGray,
             AutoSize = true
         };
-        table.Controls.Add(note, 0, 18);
+        table.Controls.Add(note, 0, 20);
         table.SetColumnSpan(note, 2);
 
-        // Row 19: Buttons
+        // Row 21: Buttons
         table.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
         var save = new Button { Text = "Save", AutoSize = true };
         var cancel = new Button
@@ -6740,7 +7218,7 @@ internal sealed class DeviceEditor : Form
             AutoSize = true
         };
         buttons.Controls.AddRange([save, cancel]);
-        table.Controls.Add(buttons, 1, 19);
+        table.Controls.Add(buttons, 1, 21);
 
         void UpdateConditionalRows()
         {
@@ -6751,24 +7229,36 @@ internal sealed class DeviceEditor : Form
             fullSelfRowStyle.Height = showFullSelf ? 32 : 0;
 
             bool showLogin = loginToggle.Checked;
+            bool showDesktop = showDesktopToggle.Checked;
+            if (!showDesktop)
+                closeDesktop20sToggle.Checked = false;
+            bool showOsAndWall = showLogin || showDesktop;
+
             autoCloseLabel.Visible = autoCloseToggle.Visible = showLogin;
-            versionLabel.Visible = versionCombo.Visible = showLogin;
+            versionLabel.Visible = versionCombo.Visible = showOsAndWall;
             loginNameLabel.Visible = loginNameBox.Visible = showLogin;
             loginPwdLabel.Visible = loginPwdBox.Visible = showLogin;
-            wallpaperLabel.Visible = wallpaperPanel.Visible = showLogin;
+            wallpaperLabel.Visible = wallpaperPanel.Visible = showOsAndWall;
+            closeDesktop20sLabel.Visible = closeDesktop20sToggle.Visible = showDesktop;
 
             autoCloseRowStyle.Height = showLogin ? 32 : 0;
-            versionRowStyle.Height = showLogin ? 32 : 0;
+            versionRowStyle.Height = showOsAndWall ? 32 : 0;
             loginNameRowStyle.Height = showLogin ? 32 : 0;
             loginPwdRowStyle.Height = showLogin ? 32 : 0;
-            wallpaperRowStyle.Height = showLogin ? 36 : 0;
+            wallpaperRowStyle.Height = showOsAndWall ? 36 : 0;
+            closeDesktop20sRowStyle.Height = showDesktop ? 32 : 0;
 
-            int height = 488 + (showFullSelf ? 32 : 0) + (showLogin ? 164 : 0);
+            int height = 520
+                + (showFullSelf ? 32 : 0)
+                + (showLogin ? 96 : 0)
+                + (showOsAndWall ? 68 : 0)
+                + (showDesktop ? 32 : 0);
             ClientSize = new Size(524, height);
         }
 
         selfToggle.CheckedChanged += (_, _) => UpdateConditionalRows();
         loginToggle.CheckedChanged += (_, _) => UpdateConditionalRows();
+        showDesktopToggle.CheckedChanged += (_, _) => UpdateConditionalRows();
 
         Controls.Add(table);
         UpdateConditionalRows();
@@ -6812,7 +7302,9 @@ internal sealed class DeviceEditor : Form
                 LoginWindowsVersion = versionCombo.SelectedItem?.ToString() ?? "Windows 10",
                 LoginDisplayName = loginNameBox.Text.Trim(),
                 LoginPassword = string.IsNullOrEmpty(loginPwdBox.Text) ? "Bradon123" : loginPwdBox.Text,
-                LoginWallpaperPath = selectedWallpaperPath
+                LoginWallpaperPath = selectedWallpaperPath,
+                ShowDesktop = showDesktopToggle.Checked,
+                CloseDesktopAfter20s = showDesktopToggle.Checked && closeDesktop20sToggle.Checked
             };
 
             DialogResult = DialogResult.OK;
