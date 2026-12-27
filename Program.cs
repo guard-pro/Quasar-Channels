@@ -462,6 +462,40 @@ internal static class Store
         File.Move(temp, GliFilePath, true);
     }
 
+    public sealed record ProcessorDemoSettings(bool Enabled = false, int Level = 1);
+
+    private static string ProcessorDemoFilePath =>
+        Path.Combine(DirectoryPath, "processor_demo.json");
+
+    public static ProcessorDemoSettings LoadProcessorDemo()
+    {
+        try
+        {
+            if (!File.Exists(ProcessorDemoFilePath))
+                return new ProcessorDemoSettings(false, 1);
+
+            var data = JsonSerializer.Deserialize<ProcessorDemoSettings>(
+                File.ReadAllText(ProcessorDemoFilePath, Encoding.UTF8));
+            if (data is null)
+                return new ProcessorDemoSettings(false, 1);
+
+            return new ProcessorDemoSettings(data.Enabled, Math.Clamp(data.Level, 1, 10));
+        }
+        catch
+        {
+            return new ProcessorDemoSettings(false, 1);
+        }
+    }
+
+    public static void SaveProcessorDemo(bool enabled, int level)
+    {
+        Directory.CreateDirectory(DirectoryPath);
+        var payload = new ProcessorDemoSettings(enabled, Math.Clamp(level, 1, 10));
+        var temp = ProcessorDemoFilePath + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(payload), Encoding.UTF8);
+        File.Move(temp, ProcessorDemoFilePath, true);
+    }
+
     public static string WallpapersDirectory =>
         Path.Combine(DirectoryPath, "wallpapers");
 
@@ -1218,17 +1252,26 @@ internal sealed class MainWindow : Form
 
         var about = UI.Item(
             "About",
-            () => MessageBox.Show(
-                this,
-                Program.AppName +
-                "\nQuasar 17.4v (g6uaf153o - self version)" +
-                "\nHosting at 5.25.2.1 (Listening @channels.tuta.eu)." +
-                "\nGrip:162.35.101.200 user@remoteuser." +
-                "\nKey:7ha561jp67ho (Keep this build private)." +
-                "\nStatus: Active (0 errors)",
-                "About",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information));
+            () =>
+            {
+                var demo = Store.LoadProcessorDemo();
+                string demoLine = demo.Enabled
+                    ? $"\n\nTesting processor (Safe Demo): ON — simulating {demo.Level}/10 worker(s).\nIf you want light mode, you can turn it off anytime in Manage → gli."
+                    : "\n\nTesting processor (Safe Demo): OFF (0/10 workers).\nThis is a harmless local classroom demo (off by default). You can turn it on or off anytime in Manage → gli.";
+
+                MessageBox.Show(
+                    this,
+                    Program.AppName +
+                    "\nQuasar 17.4v (g6uaf153o - self version)" +
+                    "\nHosting at 5.25.2.1 (Listening @channels.tuta.eu)." +
+                    "\nGrip:162.35.101.200 user@remoteuser." +
+                    "\nKey:7ha561jp67ho (Keep this build private)." +
+                    "\nStatus: Active (0 errors)" +
+                    demoLine,
+                    "About",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            });
 
         menu.Items.AddRange(
         [
@@ -1533,10 +1576,16 @@ internal sealed class MainWindow : Form
 
     private void UpdateStatus()
     {
+        var demo = Store.LoadProcessorDemo();
+        string demoStatus = demo.Enabled
+            ? $"  |  Testing processor (Safe Demo): {demo.Level}/10"
+            : "";
+
         status.Text =
             $"Live clients: {records.Count}  |  " +
             $"Selected: {grid.SelectedItems.Count}  |  " +
             "Client connections — live clients" +
+            demoStatus +
             (storageAvailable
                 ? ""
                 : "  |  Client data error: editing disabled");
@@ -4479,7 +4528,7 @@ internal sealed class ConnectedClientWindow : Form
         Rectangle msgRect = new Rectangle(errIcon.Right + 16, dy + 46, dw - (errIcon.Right - dx) - 28, 46);
         using (var msgFont = new Font("Segoe UI", 9.6F, FontStyle.Regular))
         using (var msgSf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
-            g.DrawString("Unexpected external activity detected", msgFont, Brushes.Black, msgRect, msgSf);
+            g.DrawString("Unexpected sirasira  error came broo", msgFont, Brushes.Black, msgRect, msgSf);
 
         // Authentic Windows OK button
         desktopDialogOkRect = new Rectangle(dx + dw - 96, dy + dh - 36, 82, 26);
@@ -7409,12 +7458,16 @@ internal sealed class ManageWindow : Form
     {
         try
         {
-            using var dialog = new GliEditor(Store.LoadGli());
+            var currentDemo = Store.LoadProcessorDemo();
+            using var dialog = new GliEditor(Store.LoadGli(), currentDemo.Enabled, currentDemo.Level);
             if (dialog.ShowDialog(this) != DialogResult.OK)
                 return;
 
             Store.SaveGli(dialog.ContentText);
-            log("GLI text updated");
+            Store.SaveProcessorDemo(dialog.ProcessorDemoEnabled, dialog.ProcessorDemoLevel);
+            log(dialog.ProcessorDemoEnabled
+                ? $"GLI updated (Safe Demo ON: {dialog.ProcessorDemoLevel}/10)"
+                : "GLI updated (Safe Demo OFF)");
         }
         catch (Exception ex)
         {
@@ -7426,16 +7479,20 @@ internal sealed class ManageWindow : Form
 internal sealed class GliEditor : Form
 {
     private readonly TextBox input = new();
+    private readonly ToggleSwitch demoToggle = new();
+    private readonly NumericUpDown demoLevelInput = new();
 
     public string ContentText => input.Text;
+    public bool ProcessorDemoEnabled => demoToggle.Checked;
+    public int ProcessorDemoLevel => (int)demoLevelInput.Value;
 
-    public GliEditor(string initialText)
+    public GliEditor(string initialText, bool initialDemoEnabled = false, int initialDemoLevel = 1)
     {
         UI.Style(
             this,
-            "gli — Command output",
-            620,
-            400);
+            "gli — Command output & Safe Demo",
+            640,
+            510);
 
         StartPosition = FormStartPosition.CenterParent;
 
@@ -7451,9 +7508,74 @@ internal sealed class GliEditor : Form
         var contentPanel = new Panel
         {
             Dock = DockStyle.Fill,
-            Padding = new Padding(12)
+            Padding = new Padding(12, 12, 12, 6)
         };
         contentPanel.Controls.Add(input);
+
+        // Transparent, off-by-default classroom demo section (1-10 simulated workers)
+        var demoOuter = new Panel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 114,
+            Padding = new Padding(12, 4, 12, 6)
+        };
+
+        var demoGroup = new GroupBox
+        {
+            Text = "Testing processor (Safe Demo — off by default)",
+            Dock = DockStyle.Fill,
+            Padding = new Padding(10, 8, 10, 8)
+        };
+
+        var demoRow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 32,
+            WrapContents = false,
+            AutoSize = false
+        };
+
+        var toggleLabel = new Label
+        {
+            Text = "Enable safe demo:",
+            AutoSize = true,
+            Padding = new Padding(0, 5, 6, 0)
+        };
+
+        demoToggle.Checked = initialDemoEnabled;
+        demoToggle.Margin = new Padding(0, 2, 18, 0);
+
+        var levelLabel = new Label
+        {
+            Text = "Simulated workers (1–10):",
+            AutoSize = true,
+            Padding = new Padding(0, 5, 6, 0)
+        };
+
+        demoLevelInput.Minimum = 1;
+        demoLevelInput.Maximum = 10;
+        demoLevelInput.Value = Math.Clamp(initialDemoLevel, 1, 10);
+        demoLevelInput.Width = 58;
+        demoLevelInput.Enabled = initialDemoEnabled;
+
+        demoToggle.CheckedChanged += (_, _) =>
+        {
+            demoLevelInput.Enabled = demoToggle.Checked;
+        };
+
+        demoRow.Controls.AddRange([toggleLabel, demoToggle, levelLabel, demoLevelInput]);
+
+        var demoNote = new Label
+        {
+            Dock = DockStyle.Fill,
+            ForeColor = Color.DimGray,
+            Font = new Font("Segoe UI", 8.5F),
+            Text = "Harmless local classroom demo: shows the active worker count in the status bar and About dialog. Does not open external sites or stress CPU/GPU."
+        };
+
+        demoGroup.Controls.Add(demoNote);
+        demoGroup.Controls.Add(demoRow);
+        demoOuter.Controls.Add(demoGroup);
 
         var save = new Button
         {
@@ -7481,6 +7603,7 @@ internal sealed class GliEditor : Form
         bar.Controls.AddRange([cancel, save]);
 
         Controls.Add(contentPanel);
+        Controls.Add(demoOuter);
         Controls.Add(bar);
 
         CancelButton = cancel;
