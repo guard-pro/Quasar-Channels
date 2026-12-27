@@ -3838,7 +3838,7 @@ internal sealed class ConnectedClientWindow : Form
         // Network & volume mini icons in tray
         int trayX = w - 124;
         int trayY = ty + (taskbarH - 16) / 2;
-        if (!TryDrawNativeIcon(g, "\uE701", new Rectangle(trayX, trayY, 18, 16), Color.White, 13f))
+        if (!TryDrawNativeIcon(g, "\uE701", trayX + 9f, trayY + 8f, 13f, Color.White, winVersion == "Windows 11"))
         {
             using var p = new Pen(Color.White, 1.3f);
             g.DrawArc(p, trayX + 2, trayY + 2, 12, 12, 225, 90);
