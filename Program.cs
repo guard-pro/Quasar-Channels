@@ -2613,6 +2613,160 @@ internal static class WallpaperStudio
     }
 }
 
+internal static class CountryTime
+{
+    private static readonly Dictionary<string, (string TzId, int FallbackOffsetMinutes)> Map =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            // ISO-2 codes & common names -> (Windows TimeZone ID, UTC offset minutes fallback)
+            ["IN"] = ("India Standard Time", 330),
+            ["INDIA"] = ("India Standard Time", 330),
+            ["US"] = ("Eastern Standard Time", -300),
+            ["USA"] = ("Eastern Standard Time", -300),
+            ["UNITED STATES"] = ("Eastern Standard Time", -300),
+            ["UNITED STATES OF AMERICA"] = ("Eastern Standard Time", -300),
+            ["GB"] = ("GMT Standard Time", 0),
+            ["UK"] = ("GMT Standard Time", 0),
+            ["UNITED KINGDOM"] = ("GMT Standard Time", 0),
+            ["GREAT BRITAIN"] = ("GMT Standard Time", 0),
+            ["ENGLAND"] = ("GMT Standard Time", 0),
+            ["CA"] = ("Eastern Standard Time", -300),
+            ["CANADA"] = ("Eastern Standard Time", -300),
+            ["DE"] = ("W. Europe Standard Time", 60),
+            ["GERMANY"] = ("W. Europe Standard Time", 60),
+            ["FR"] = ("Romance Standard Time", 60),
+            ["FRANCE"] = ("Romance Standard Time", 60),
+            ["IT"] = ("W. Europe Standard Time", 60),
+            ["ITALY"] = ("W. Europe Standard Time", 60),
+            ["ES"] = ("Romance Standard Time", 60),
+            ["SPAIN"] = ("Romance Standard Time", 60),
+            ["NL"] = ("W. Europe Standard Time", 60),
+            ["NETHERLANDS"] = ("W. Europe Standard Time", 60),
+            ["BE"] = ("Romance Standard Time", 60),
+            ["BELGIUM"] = ("Romance Standard Time", 60),
+            ["CH"] = ("W. Europe Standard Time", 60),
+            ["SWITZERLAND"] = ("W. Europe Standard Time", 60),
+            ["AT"] = ("W. Europe Standard Time", 60),
+            ["AUSTRIA"] = ("W. Europe Standard Time", 60),
+            ["SE"] = ("W. Europe Standard Time", 60),
+            ["SWEDEN"] = ("W. Europe Standard Time", 60),
+            ["NO"] = ("W. Europe Standard Time", 60),
+            ["NORWAY"] = ("W. Europe Standard Time", 60),
+            ["DK"] = ("Romance Standard Time", 60),
+            ["DENMARK"] = ("Romance Standard Time", 60),
+            ["PL"] = ("Central European Standard Time", 60),
+            ["POLAND"] = ("Central European Standard Time", 60),
+            ["CZ"] = ("Central Europe Standard Time", 60),
+            ["CZECHIA"] = ("Central Europe Standard Time", 60),
+            ["CZECH REPUBLIC"] = ("Central Europe Standard Time", 60),
+            ["HU"] = ("Central Europe Standard Time", 60),
+            ["HUNGARY"] = ("Central Europe Standard Time", 60),
+            ["PT"] = ("GMT Standard Time", 0),
+            ["PORTUGAL"] = ("GMT Standard Time", 0),
+            ["IE"] = ("GMT Standard Time", 0),
+            ["IRELAND"] = ("GMT Standard Time", 0),
+            ["FI"] = ("FLE Standard Time", 120),
+            ["FINLAND"] = ("FLE Standard Time", 120),
+            ["GR"] = ("GTB Standard Time", 120),
+            ["GREECE"] = ("GTB Standard Time", 120),
+            ["RO"] = ("GTB Standard Time", 120),
+            ["ROMANIA"] = ("GTB Standard Time", 120),
+            ["UA"] = ("FLE Standard Time", 120),
+            ["UKRAINE"] = ("FLE Standard Time", 120),
+            ["RU"] = ("Russian Standard Time", 180),
+            ["RUSSIA"] = ("Russian Standard Time", 180),
+            ["TR"] = ("Turkey Standard Time", 180),
+            ["TURKEY"] = ("Turkey Standard Time", 180),
+            ["IL"] = ("Israel Standard Time", 120),
+            ["ISRAEL"] = ("Israel Standard Time", 120),
+            ["SA"] = ("Arab Standard Time", 180),
+            ["SAUDI ARABIA"] = ("Arab Standard Time", 180),
+            ["AE"] = ("Arabian Standard Time", 240),
+            ["UAE"] = ("Arabian Standard Time", 240),
+            ["UNITED ARAB EMIRATES"] = ("Arabian Standard Time", 240),
+            ["QA"] = ("Arab Standard Time", 180),
+            ["QATAR"] = ("Arab Standard Time", 180),
+            ["PK"] = ("Pakistan Standard Time", 300),
+            ["PAKISTAN"] = ("Pakistan Standard Time", 300),
+            ["BD"] = ("Bangladesh Standard Time", 360),
+            ["BANGLADESH"] = ("Bangladesh Standard Time", 360),
+            ["LK"] = ("Sri Lanka Standard Time", 330),
+            ["SRI LANKA"] = ("Sri Lanka Standard Time", 330),
+            ["NP"] = ("Nepal Standard Time", 345),
+            ["NEPAL"] = ("Nepal Standard Time", 345),
+            ["TH"] = ("SE Asia Standard Time", 420),
+            ["THAILAND"] = ("SE Asia Standard Time", 420),
+            ["VN"] = ("SE Asia Standard Time", 420),
+            ["VIETNAM"] = ("SE Asia Standard Time", 420),
+            ["ID"] = ("SE Asia Standard Time", 420),
+            ["INDONESIA"] = ("SE Asia Standard Time", 420),
+            ["SG"] = ("Singapore Standard Time", 480),
+            ["SINGAPORE"] = ("Singapore Standard Time", 480),
+            ["MY"] = ("Singapore Standard Time", 480),
+            ["MALAYSIA"] = ("Singapore Standard Time", 480),
+            ["PH"] = ("Singapore Standard Time", 480),
+            ["PHILIPPINES"] = ("Singapore Standard Time", 480),
+            ["CN"] = ("China Standard Time", 480),
+            ["CHINA"] = ("China Standard Time", 480),
+            ["HK"] = ("China Standard Time", 480),
+            ["HONG KONG"] = ("China Standard Time", 480),
+            ["TW"] = ("Taipei Standard Time", 480),
+            ["TAIWAN"] = ("Taipei Standard Time", 480),
+            ["JP"] = ("Tokyo Standard Time", 540),
+            ["JAPAN"] = ("Tokyo Standard Time", 540),
+            ["KR"] = ("Korea Standard Time", 540),
+            ["SOUTH KOREA"] = ("Korea Standard Time", 540),
+            ["KOREA"] = ("Korea Standard Time", 540),
+            ["AU"] = ("AUS Eastern Standard Time", 600),
+            ["AUSTRALIA"] = ("AUS Eastern Standard Time", 600),
+            ["NZ"] = ("New Zealand Standard Time", 720),
+            ["NEW ZEALAND"] = ("New Zealand Standard Time", 720),
+            ["BR"] = ("E. South America Standard Time", -180),
+            ["BRAZIL"] = ("E. South America Standard Time", -180),
+            ["AR"] = ("Argentina Standard Time", -180),
+            ["ARGENTINA"] = ("Argentina Standard Time", -180),
+            ["CL"] = ("Pacific SA Standard Time", -240),
+            ["CHILE"] = ("Pacific SA Standard Time", -240),
+            ["CO"] = ("SA Pacific Standard Time", -300),
+            ["COLOMBIA"] = ("SA Pacific Standard Time", -300),
+            ["MX"] = ("Central Standard Time (Mexico)", -360),
+            ["MEXICO"] = ("Central Standard Time (Mexico)", -360),
+            ["ZA"] = ("South Africa Standard Time", 120),
+            ["SOUTH AFRICA"] = ("South Africa Standard Time", 120),
+            ["EG"] = ("Egypt Standard Time", 120),
+            ["EGYPT"] = ("Egypt Standard Time", 120),
+            ["NG"] = ("W. Central Africa Standard Time", 60),
+            ["NIGERIA"] = ("W. Central Africa Standard Time", 60),
+            ["KE"] = ("E. Africa Standard Time", 180),
+            ["KENYA"] = ("E. Africa Standard Time", 180),
+        };
+
+    public static DateTime GetLocalTime(string? country)
+    {
+        if (string.IsNullOrWhiteSpace(country))
+            return DateTime.Now;
+
+        string key = country.Trim();
+        if (!Map.TryGetValue(key, out var tzInfo))
+        {
+            // Try matching a trailing or parenthesized ISO code like "United States (US)"
+            var m = Regex.Match(key, @"\(([A-Za-z]{2,3})\)");
+            if (!m.Success || !Map.TryGetValue(m.Groups[1].Value, out tzInfo))
+                return DateTime.Now;
+        }
+
+        try
+        {
+            var tz = TimeZoneInfo.FindSystemTimeZoneById(tzInfo.TzId);
+            return TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, tz);
+        }
+        catch
+        {
+            return DateTime.UtcNow.AddMinutes(tzInfo.FallbackOffsetMinutes);
+        }
+    }
+}
+
 internal static class RealWindowsIcons
 {
     private const uint SHGFI_ICON = 0x000000100;
@@ -2849,6 +3003,7 @@ internal sealed class ConnectedClientWindow : Form
     private readonly System.Windows.Forms.Timer? welcomeDoneTimer;
     private readonly System.Windows.Forms.Timer? desktopRevealTimer;
     private readonly System.Windows.Forms.Timer? desktopCloseTimer;
+    private readonly System.Windows.Forms.Timer desktopClockTimer = new() { Interval = 15_000 };
     private readonly System.Windows.Forms.Timer powerActionTimer = new() { Interval = 1800 };
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly Random lagRng = new();
@@ -3084,6 +3239,12 @@ internal sealed class ConnectedClientWindow : Form
             };
         }
 
+        desktopClockTimer.Tick += (_, _) =>
+        {
+            if (phase == ScreenPhase.SimulatedDesktop && !IsDisposed)
+                Invalidate();
+        };
+
         if (showDesktopMode && closeDesktopAfter20s)
         {
             desktopCloseTimer = new System.Windows.Forms.Timer { Interval = 20_000 };
@@ -3198,6 +3359,8 @@ internal sealed class ConnectedClientWindow : Form
             desktopRevealTimer?.Dispose();
             desktopCloseTimer?.Stop();
             desktopCloseTimer?.Dispose();
+            desktopClockTimer.Stop();
+            desktopClockTimer.Dispose();
             wallpaperCache?.Dispose();
             selfFrame?.Dispose();
         };
@@ -3421,6 +3584,7 @@ internal sealed class ConnectedClientWindow : Form
         desktopLayoutSize = Size.Empty;
         hoveredDesktopIcon = -1;
         EnsureWallpaper();
+        desktopClockTimer.Start();
         desktopCloseTimer?.Stop();
         desktopCloseTimer?.Start();
         Invalidate();
@@ -3819,52 +3983,33 @@ internal sealed class ConnectedClientWindow : Form
         const int padX = 10;
         const int padY = 10;
 
-        int cols = Math.Max(2, (w - padX * 2) / cellW);
-        int rows = Math.Max(2, (usableH - padY * 2) / cellH);
+        int cols = Math.Max(1, (w - padX * 2) / cellW);
+        int rows = Math.Max(1, (usableH - padY * 2) / cellH);
 
-        // Build all grid cells and keep (0,0) for Recycle Bin and (0,1) for This PC
-        var freeCells = new List<(int Col, int Row)>();
-        for (int c = 0; c < cols; c++)
+        // Always keep icons cleanly aligned on the LEFT side (column 0, then column 1, etc.)
+        // with crisp native 32x32 icon rendering (zero blurry upscaling)
+        int index = 0;
+        void AddNextLeft(string label, Bitmap? realIcon, string fallbackKey)
         {
-            for (int r = 0; r < rows; r++)
-            {
-                if (c == 0 && (r == 0 || r == 1))
-                    continue;
-                freeCells.Add((c, r));
-            }
-        }
+            int col = index / rows;
+            int row = index % rows;
+            if (col >= cols)
+                return;
 
-        // Deterministic Fisher-Yates shuffle per PC so files sit randomly across the desktop without overlapping
-        var rng = DeviceSeed.CreateRandom(device, "desktop-random-grid-v2");
-        for (int i = freeCells.Count - 1; i > 0; i--)
-        {
-            int j = rng.Next(i + 1);
-            (freeCells[i], freeCells[j]) = (freeCells[j], freeCells[i]);
-        }
-
-        void AddAt(int col, int row, string label, Bitmap? realIcon, string fallbackKey)
-        {
             int cx = padX + col * cellW;
             int cy = padY + row * cellH;
             var cell = new Rectangle(cx, cy, cellW - 4, cellH - 6);
-            var icon = new Rectangle(cx + (cell.Width - 36) / 2, cy + 6, 36, 36);
-            var text = new Rectangle(cx + 2, cy + 45, cell.Width - 4, 34);
+            var icon = new Rectangle(cx + (cell.Width - 32) / 2, cy + 7, 32, 32);
+            var text = new Rectangle(cx + 2, cy + 43, cell.Width - 4, 36);
             desktopLayout.Add((cell, icon, text, label, realIcon, fallbackKey));
+            index++;
         }
 
-        AddAt(0, 0, "Recycle Bin", RealWindowsIcons.GetRecycleBin(), "folder");
-        if (rows >= 2)
-            AddAt(0, 1, "This PC", RealWindowsIcons.GetThisPC(), "folder");
+        AddNextLeft("Recycle Bin", RealWindowsIcons.GetRecycleBin(), "folder");
+        AddNextLeft("This PC", RealWindowsIcons.GetThisPC(), "folder");
 
-        int slotIdx = 0;
         foreach (var entry in desktopEntries)
-        {
-            if (slotIdx >= freeCells.Count)
-                break;
-
-            var (c, r) = freeCells[slotIdx++];
-            AddAt(c, r, entry.Name, RealWindowsIcons.GetForEntry(entry), entry.IconKey);
-        }
+            AddNextLeft(entry.Name, RealWindowsIcons.GetForEntry(entry), entry.IconKey);
     }
 
     private void PaintSimulatedDesktop(Graphics g)
@@ -3894,13 +4039,13 @@ internal sealed class ConnectedClientWindow : Form
             LineAlignment = StringAlignment.Near,
             Trimming = StringTrimming.EllipsisCharacter
         };
-        using var shadowBr = new SolidBrush(Color.FromArgb(205, 0, 0, 0));
+        using var shadowBr = new SolidBrush(Color.FromArgb(215, 0, 0, 0));
 
         for (int i = 0; i < desktopLayout.Count; i++)
         {
             var item = desktopLayout[i];
 
-            // Real Windows hover highlight tile
+            // Real OS-matched Windows hover selection tile
             if (i == hoveredDesktopIcon && !showDesktopErrorDialog)
             {
                 if (winVersion == "Windows 11")
@@ -3908,6 +4053,18 @@ internal sealed class ConnectedClientWindow : Form
                     using var hp = RoundedRect(item.CellRect, 4);
                     using var hb = new SolidBrush(Color.FromArgb(62, 255, 255, 255));
                     using var hpen = new Pen(Color.FromArgb(145, 255, 255, 255), 1f);
+                    g.FillPath(hb, hp);
+                    g.DrawPath(hpen, hp);
+                }
+                else if (winVersion == "Windows 7")
+                {
+                    using var hp = RoundedRect(item.CellRect, 3);
+                    using var hb = new LinearGradientBrush(
+                        item.CellRect,
+                        Color.FromArgb(88, 220, 240, 255),
+                        Color.FromArgb(52, 160, 208, 250),
+                        LinearGradientMode.Vertical);
+                    using var hpen = new Pen(Color.FromArgb(175, 195, 228, 255), 1f);
                     g.FillPath(hb, hp);
                     g.DrawPath(hpen, hp);
                 }
@@ -3920,7 +4077,7 @@ internal sealed class ConnectedClientWindow : Form
                 }
             }
 
-            // Draw real native Windows Shell icon (with crisp fallback)
+            // Draw pixel-perfect 32x32 native Windows Shell icon
             Image? iconImg = item.RealIcon;
             if (iconImg is null)
             {
@@ -3952,8 +4109,9 @@ internal sealed class ConnectedClientWindow : Form
     private void PaintSimulatedTaskbar(Graphics g, int w, int h, int taskbarH)
     {
         int ty = h - taskbarH;
-        string timeText = DateTime.Now.ToString("h:mm tt");
-        string dateText = DateTime.Now.ToString("M/d/yyyy");
+        DateTime localNow = CountryTime.GetLocalTime(device.Country);
+        string timeText = localNow.ToString("h:mm tt");
+        string dateText = localNow.ToString("M/d/yyyy");
         var explorerIcon = RealWindowsIcons.GetExplorer();
         var browserIcon = RealWindowsIcons.GetBrowser();
         var psIcon = RealWindowsIcons.GetPowerShell();
@@ -3961,7 +4119,7 @@ internal sealed class ConnectedClientWindow : Form
         if (winVersion == "Windows 11")
         {
             // Dark Mica / Acrylic frosted taskbar
-            using (var bg = new SolidBrush(Color.FromArgb(234, 28, 30, 34)))
+            using (var bg = new SolidBrush(Color.FromArgb(236, 28, 30, 34)))
                 g.FillRectangle(bg, 0, ty, w, taskbarH);
             using (var topLine = new Pen(Color.FromArgb(52, 255, 255, 255)))
                 g.DrawLine(topLine, 0, ty, w, ty);
@@ -3977,19 +4135,19 @@ internal sealed class ConnectedClientWindow : Form
 
                 using var wFont = new Font("Segoe UI", 8.2F, FontStyle.Regular);
                 using var wSub = new Font("Segoe UI", 7.3F, FontStyle.Regular);
-                g.DrawString("28°C", wFont, Brushes.White, 38, ty + 10);
+                g.DrawString("26°C", wFont, Brushes.White, 38, ty + 10);
                 using var dimBr = new SolidBrush(Color.FromArgb(190, 200, 215));
                 g.DrawString("Mostly sunny", wSub, dimBr, 38, ty + 24);
             }
 
             // Centered Win11 Start + Search pill + Task View + real OS pinned icons
             int searchW = w >= 720 ? 156 : 0;
-            int totalCenterW = 36 + (searchW > 0 ? searchW + 10 : 36) + 36 + 38 * 3;
+            int totalCenterW = 38 + (searchW > 0 ? searchW + 10 : 36) + 36 + 40 * 3;
             int gx = (w - totalCenterW) / 2;
             int iy = ty + (taskbarH - 22) / 2;
 
             // Pixel-perfect Windows 11 4-pane gradient blue Start logo
-            Rectangle startBox = new Rectangle(gx + 7, iy + 1, 20, 20);
+            Rectangle startBox = new Rectangle(gx + 8, iy + 1, 20, 20);
             using (var startGrad = new LinearGradientBrush(
                 startBox,
                 Color.FromArgb(96, 205, 255),
@@ -4009,7 +4167,7 @@ internal sealed class ConnectedClientWindow : Form
                 Rectangle pill = new Rectangle(gx, ty + 9, searchW, 30);
                 using (var pp = RoundedRect(pill, 15))
                 using (var pb = new SolidBrush(Color.FromArgb(56, 60, 68)))
-                using (var ppen = new Pen(Color.FromArgb(75, 255, 255, 255), 1f))
+                using (var ppen = new Pen(Color.FromArgb(72, 255, 255, 255), 1f))
                 {
                     g.FillPath(pb, pp);
                     g.DrawPath(ppen, pp);
@@ -4036,25 +4194,33 @@ internal sealed class ConnectedClientWindow : Form
             }
             gx += 36;
 
-            // Real pinned Windows icons (Explorer, Edge, PowerShell)
+            // Real pinned Windows icons (Explorer with active Win11 tile, Edge, PowerShell)
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             if (explorerIcon is not null)
             {
-                g.DrawImage(explorerIcon, gx + 6, ty + 11, 24, 24);
-                // Active running pill indicator
+                Rectangle actTile = new Rectangle(gx + 1, ty + 4, 36, taskbarH - 8);
+                using (var ap = RoundedRect(actTile, 4))
+                using (var ab = new SolidBrush(Color.FromArgb(26, 255, 255, 255)))
+                    g.FillPath(ab, ap);
+                g.DrawImage(explorerIcon, gx + 7, ty + 11, 24, 24);
                 using var actBr = new SolidBrush(Color.FromArgb(96, 205, 255));
-                g.FillRectangle(actBr, gx + 11, h - 5, 14, 3);
+                g.FillRectangle(actBr, gx + 12, h - 6, 14, 3);
             }
-            gx += 38;
+            gx += 40;
             if (browserIcon is not null)
-                g.DrawImage(browserIcon, gx + 6, ty + 11, 24, 24);
-            gx += 38;
+                g.DrawImage(browserIcon, gx + 7, ty + 11, 24, 24);
+            gx += 40;
             if (psIcon is not null)
-                g.DrawImage(psIcon, gx + 6, ty + 11, 24, 24);
+                g.DrawImage(psIcon, gx + 7, ty + 11, 24, 24);
 
-            // Right system tray (chevron, wifi, volume, battery, right-aligned clock)
+            // Right system tray (chevron, quick-settings cluster, right-aligned country clock)
             float midY = ty + taskbarH / 2f;
-            TryDrawNativeIcon(g, "\uE70E", w - 184f, midY, 11f, Color.FromArgb(220, 226, 234), true);
+            TryDrawNativeIcon(g, "\uE70E", w - 186f, midY, 11f, Color.FromArgb(220, 226, 234), true);
+
+            Rectangle qsPill = new Rectangle(w - 170, ty + 7, 72, taskbarH - 14);
+            using (var qp = RoundedRect(qsPill, 4))
+            using (var qb = new SolidBrush(Color.FromArgb(18, 255, 255, 255)))
+                g.FillPath(qb, qp);
             TryDrawNativeIcon(g, "\uE701", w - 156f, midY, 14f, Color.White, true);
             TryDrawNativeIcon(g, "\uE767", w - 134f, midY, 14f, Color.White, true);
             TryDrawNativeIcon(g, "\uE83F", w - 112f, midY, 14f, Color.White, true);
@@ -4071,26 +4237,26 @@ internal sealed class ConnectedClientWindow : Form
             // Glossy Windows 7 Aero Glass taskbar
             using (var bg = new LinearGradientBrush(
                 new Rectangle(0, ty, w, taskbarH),
-                Color.FromArgb(212, 46, 86, 132),
-                Color.FromArgb(236, 14, 30, 54),
+                Color.FromArgb(214, 46, 86, 132),
+                Color.FromArgb(238, 14, 30, 54),
                 LinearGradientMode.Vertical))
             {
                 g.FillRectangle(bg, 0, ty, w, taskbarH);
             }
-            using (var sheen = new SolidBrush(Color.FromArgb(32, 255, 255, 255)))
+            using (var sheen = new SolidBrush(Color.FromArgb(34, 255, 255, 255)))
                 g.FillRectangle(sheen, 0, ty + 1, w, taskbarH / 2 - 2);
-            using (var topOuter = new Pen(Color.FromArgb(190, 20, 40, 68)))
+            using (var topOuter = new Pen(Color.FromArgb(195, 20, 40, 68)))
                 g.DrawLine(topOuter, 0, ty, w, ty);
-            using (var topInner = new Pen(Color.FromArgb(150, 205, 232, 255)))
+            using (var topInner = new Pen(Color.FromArgb(160, 205, 232, 255)))
                 g.DrawLine(topInner, 0, ty + 1, w, ty + 1);
 
             // Windows 7 Glossy Start Orb
             Rectangle orb = new Rectangle(7, ty + 2, 36, 36);
             using (var orbBg = new LinearGradientBrush(orb, Color.FromArgb(88, 184, 248), Color.FromArgb(12, 54, 114), LinearGradientMode.Vertical))
                 g.FillEllipse(orbBg, orb);
-            using (var orbGlow = new SolidBrush(Color.FromArgb(75, 255, 255, 255)))
+            using (var orbGlow = new SolidBrush(Color.FromArgb(80, 255, 255, 255)))
                 g.FillEllipse(orbGlow, orb.X + 4, orb.Y + 2, orb.Width - 8, 14);
-            using (var orbRim = new Pen(Color.FromArgb(210, 215, 238, 255), 1.3f))
+            using (var orbRim = new Pen(Color.FromArgb(215, 215, 238, 255), 1.3f))
                 g.DrawEllipse(orbRim, orb);
 
             // Classic 4-color Windows 7 flag inside orb
@@ -4112,8 +4278,8 @@ internal sealed class ConnectedClientWindow : Form
                     continue;
                 Rectangle slot = new Rectangle(px, ty + 3, 44, taskbarH - 6);
                 using (var sp = RoundedRect(slot, 3))
-                using (var sb = new SolidBrush(Color.FromArgb(35, 255, 255, 255)))
-                using (var spen = new Pen(Color.FromArgb(75, 255, 255, 255)))
+                using (var sb = new SolidBrush(Color.FromArgb(38, 255, 255, 255)))
+                using (var spen = new Pen(Color.FromArgb(85, 255, 255, 255)))
                 {
                     g.FillPath(sb, sp);
                     g.DrawPath(spen, sp);
@@ -4136,14 +4302,16 @@ internal sealed class ConnectedClientWindow : Form
             Rectangle peek = new Rectangle(w - 14, ty + 1, 14, taskbarH - 1);
             using (var pb = new SolidBrush(Color.FromArgb(48, 255, 255, 255)))
                 g.FillRectangle(pb, peek);
-            using (var pp = new Pen(Color.FromArgb(130, 220, 240, 255)))
+            using (var pp = new Pen(Color.FromArgb(135, 220, 240, 255)))
                 g.DrawRectangle(pp, peek);
         }
         else
         {
             // Pixel-perfect Windows 10 taskbar
-            using (var bg = new SolidBrush(Color.FromArgb(244, 16, 16, 16)))
+            using (var bg = new SolidBrush(Color.FromArgb(245, 16, 16, 16)))
                 g.FillRectangle(bg, 0, ty, w, taskbarH);
+            using (var topLine = new Pen(Color.FromArgb(35, 255, 255, 255)))
+                g.DrawLine(topLine, 0, ty, w, ty);
 
             // Real perspective-angled Windows 10 Start logo
             using (var wBr = new SolidBrush(Color.White))
@@ -4169,7 +4337,7 @@ internal sealed class ConnectedClientWindow : Form
             using (var sb = new SolidBrush(Color.FromArgb(72, 72, 72)))
                 g.DrawString("Type here to search", sf, sb, searchBox.X + 34, ty + 11);
 
-            // Real pinned Windows 10 icons (Edge, File Explorer, PowerShell)
+            // Real pinned Windows 10 icons (Edge, File Explorer with active highlight, PowerShell)
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             int px = searchBox.Right + 14;
             if (browserIcon is not null)
@@ -4177,19 +4345,35 @@ internal sealed class ConnectedClientWindow : Form
             px += 42;
             if (explorerIcon is not null)
             {
+                using var actBg = new SolidBrush(Color.FromArgb(30, 255, 255, 255));
+                g.FillRectangle(actBg, px - 8, ty + 1, 40, taskbarH - 1);
                 g.DrawImage(explorerIcon, px, ty + 8, 24, 24);
                 using var activeLine = new SolidBrush(Color.FromArgb(118, 185, 237));
-                g.FillRectangle(activeLine, px - 4, h - 2, 32, 2);
+                g.FillRectangle(activeLine, px - 8, h - 2, 40, 2);
             }
             px += 42;
             if (psIcon is not null)
                 g.DrawImage(psIcon, px, ty + 8, 24, 24);
 
-            // Right system tray (chevron, wifi, volume, clock, Action Center, Show Desktop sliver)
+            // Right system tray: optional Weather pill + chevron, wifi, volume, ENG, country clock, Action Center, Show Desktop
             float midY = ty + taskbarH / 2f;
-            TryDrawNativeIcon(g, "\uE70E", w - 178f, midY, 10f, Color.White, false);
-            TryDrawNativeIcon(g, "\uE701", w - 154f, midY, 14f, Color.White, false);
-            TryDrawNativeIcon(g, "\uE767", w - 132f, midY, 14f, Color.White, false);
+            if (w >= 760)
+            {
+                using var sunBr = new SolidBrush(Color.FromArgb(250, 204, 21));
+                g.FillEllipse(sunBr, w - 304, ty + 12, 12, 12);
+                using var cloudBr = new SolidBrush(Color.FromArgb(230, 240, 250));
+                g.FillEllipse(cloudBr, w - 306, ty + 18, 12, 8);
+                using var wf = new Font("Segoe UI", 8.2F);
+                g.DrawString("26°C Clear", wf, Brushes.White, w - 288, ty + 12);
+            }
+
+            TryDrawNativeIcon(g, "\uE70E", w - 208f, midY, 10f, Color.White, false);
+            TryDrawNativeIcon(g, "\uE701", w - 186f, midY, 14f, Color.White, false);
+            TryDrawNativeIcon(g, "\uE767", w - 164f, midY, 14f, Color.White, false);
+
+            using (var langFont = new Font("Segoe UI", 8.0F))
+            using (var langSf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString("ENG", langFont, Brushes.White, new Rectangle(w - 148, ty, 32, taskbarH), langSf);
 
             Rectangle clockRect = new Rectangle(w - 116, ty + 4, 72, taskbarH - 8);
             using (var trayFont = new Font("Segoe UI", 8.0F))
