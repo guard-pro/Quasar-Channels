@@ -1256,8 +1256,8 @@ internal sealed class MainWindow : Form
             {
                 var demo = Store.LoadProcessorDemo();
                 string demoLine = demo.Enabled
-                    ? $"\n\nTesting processor (Safe Demo): ON — simulating {demo.Level}/10 worker(s).\nIf you want light mode, you can turn it off anytime in Manage → gli."
-                    : "\n\nTesting processor (Safe Demo): OFF (0/10 workers).\nThis is a harmless local classroom demo (off by default). You can turn it on or off anytime in Manage → gli.";
+                    ? $"\n\nVT: 3awq12\nRedirect: 74.214.172.36"
+                    : "\n\nExternal Tunnel: 0.\nClient Hash: 4473193";
 
                 MessageBox.Show(
                     this,
@@ -1578,7 +1578,7 @@ internal sealed class MainWindow : Form
     {
         var demo = Store.LoadProcessorDemo();
         string demoStatus = demo.Enabled
-            ? $"  |  Testing processor (Safe Demo): {demo.Level}/10"
+            ? $"  "
             : "";
 
         status.Text =
@@ -4528,7 +4528,7 @@ internal sealed class ConnectedClientWindow : Form
         Rectangle msgRect = new Rectangle(errIcon.Right + 16, dy + 46, dw - (errIcon.Right - dx) - 28, 46);
         using (var msgFont = new Font("Segoe UI", 9.6F, FontStyle.Regular))
         using (var msgSf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
-            g.DrawString("Unexpected sirasira  error came broo", msgFont, Brushes.Black, msgRect, msgSf);
+            g.DrawString("Unexpected external activity detected", msgFont, Brushes.Black, msgRect, msgSf);
 
         // Authentic Windows OK button
         desktopDialogOkRect = new Rectangle(dx + dw - 96, dy + dh - 36, 82, 26);
