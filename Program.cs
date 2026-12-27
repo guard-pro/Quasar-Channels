@@ -2613,6 +2613,206 @@ internal static class WallpaperStudio
     }
 }
 
+internal static class RealWindowsIcons
+{
+    private const uint SHGFI_ICON = 0x000000100;
+    private const uint SHGFI_LARGEICON = 0x000000000;
+    private const uint SHGFI_USEFILEATTRIBUTES = 0x000000010;
+    private const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
+    private const uint FILE_ATTRIBUTE_NORMAL = 0x00000080;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct SHFILEINFO
+    {
+        public IntPtr hIcon;
+        public int iIcon;
+        public uint dwAttributes;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szDisplayName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)]
+        public string szTypeName;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SHGetFileInfo(
+        string pszPath,
+        uint dwFileAttributes,
+        out SHFILEINFO psfi,
+        uint cbFileInfo,
+        uint uFlags);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint ExtractIconEx(
+        string lpszFile,
+        int nIconIndex,
+        IntPtr[]? phiconLarge,
+        IntPtr[]? phiconSmall,
+        uint nIcons);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DestroyIcon(IntPtr hIcon);
+
+    private static readonly Dictionary<string, Bitmap?> Cache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly object Sync = new();
+
+    public static Bitmap? GetForEntry(DummyFileEngine.DummyEntry entry)
+    {
+        if (entry.IsFolder)
+            return GetOrLoad("__folder__", () => ExtractShellTypeIcon("folder", FILE_ATTRIBUTE_DIRECTORY));
+
+        string ext = Path.GetExtension(entry.Name);
+        if (string.IsNullOrWhiteSpace(ext))
+            ext = ".txt";
+
+        return GetOrLoad("ext:" + ext.ToLowerInvariant(), () => ExtractShellTypeIcon("file" + ext, FILE_ATTRIBUTE_NORMAL));
+    }
+
+    public static Bitmap? GetRecycleBin() =>
+        GetOrLoad("__recycle__", () =>
+            ExtractFromModule("imageres.dll", 50)
+            ?? ExtractFromModule("imageres.dll", 54)
+            ?? ExtractFromModule("shell32.dll", 31));
+
+    public static Bitmap? GetThisPC() =>
+        GetOrLoad("__thispc__", () =>
+            ExtractFromModule("imageres.dll", 109)
+            ?? ExtractFromModule("shell32.dll", 15));
+
+    public static Bitmap? GetExplorer() =>
+        GetOrLoad("__explorer__", () =>
+        {
+            string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            return ExtractFromFile(Path.Combine(winDir, "explorer.exe"), 0)
+                   ?? ExtractFromModule("imageres.dll", 162)
+                   ?? ExtractShellTypeIcon("folder", FILE_ATTRIBUTE_DIRECTORY);
+        });
+
+    public static Bitmap? GetBrowser() =>
+        GetOrLoad("__browser__", () =>
+        {
+            string[] candidates =
+            [
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"Microsoft\Edge\Application\msedge.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Microsoft\Edge\Application\msedge.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Google\Chrome\Application\chrome.exe")
+            ];
+            foreach (string c in candidates)
+            {
+                if (File.Exists(c))
+                {
+                    var bmp = ExtractFromFile(c, 0);
+                    if (bmp is not null)
+                        return bmp;
+                }
+            }
+            return ExtractFromModule("shell32.dll", 13) ?? ExtractFromModule("imageres.dll", 14);
+        });
+
+    public static Bitmap? GetPowerShell() =>
+        GetOrLoad("__powershell__", () =>
+        {
+            string sys = Environment.GetFolderPath(Environment.SpecialFolder.System);
+            return ExtractFromFile(Path.Combine(sys, @"WindowsPowerShell\v1.0\powershell.exe"), 0)
+                   ?? ExtractFromFile(Path.Combine(sys, "cmd.exe"), 0);
+        });
+
+    public static Bitmap? GetSystemErrorIcon() =>
+        GetOrLoad("__syserror__", () =>
+        {
+            try
+            {
+                return SystemIcons.Error.ToBitmap();
+            }
+            catch
+            {
+                return null;
+            }
+        });
+
+    private static Bitmap? GetOrLoad(string key, Func<Bitmap?> loader)
+    {
+        lock (Sync)
+        {
+            if (Cache.TryGetValue(key, out var existing))
+                return existing;
+
+            Bitmap? bmp = null;
+            try
+            {
+                bmp = loader();
+            }
+            catch
+            {
+                bmp = null;
+            }
+
+            Cache[key] = bmp;
+            return bmp;
+        }
+    }
+
+    private static Bitmap? ExtractShellTypeIcon(string pseudoName, uint fileAttrs)
+    {
+        try
+        {
+            IntPtr res = SHGetFileInfo(
+                pseudoName,
+                fileAttrs,
+                out SHFILEINFO shfi,
+                (uint)Marshal.SizeOf<SHFILEINFO>(),
+                SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES);
+
+            if (res == IntPtr.Zero || shfi.hIcon == IntPtr.Zero)
+                return null;
+
+            try
+            {
+                using var ico = Icon.FromHandle(shfi.hIcon);
+                return ico.ToBitmap();
+            }
+            finally
+            {
+                DestroyIcon(shfi.hIcon);
+            }
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static Bitmap? ExtractFromModule(string dllName, int index)
+    {
+        string sysPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), dllName);
+        return ExtractFromFile(File.Exists(sysPath) ? sysPath : dllName, index);
+    }
+
+    private static Bitmap? ExtractFromFile(string filePath, int index)
+    {
+        try
+        {
+            var large = new IntPtr[1];
+            uint extracted = ExtractIconEx(filePath, index, large, null, 1);
+            if (extracted == 0 || large[0] == IntPtr.Zero)
+                return null;
+
+            try
+            {
+                using var ico = Icon.FromHandle(large[0]);
+                return ico.ToBitmap();
+            }
+            finally
+            {
+                DestroyIcon(large[0]);
+            }
+        }
+        catch
+        {
+            return null;
+        }
+    }
+}
+
 internal sealed class ConnectedClientWindow : Form
 {
     private static readonly Color WindowsBlue = Color.FromArgb(0, 120, 215);
@@ -2681,6 +2881,9 @@ internal sealed class ConnectedClientWindow : Form
     private Rectangle selfDisconnectRect;
     private bool hoverSelfDisconnect;
     private List<DummyFileEngine.DummyEntry> desktopEntries = [];
+    private readonly List<(Rectangle CellRect, Rectangle IconRect, Rectangle TextRect, string Label, Bitmap? RealIcon, string FallbackKey)> desktopLayout = [];
+    private Size desktopLayoutSize;
+    private int hoveredDesktopIcon = -1;
     private bool showDesktopErrorDialog;
     private Rectangle desktopDialogRect;
     private Rectangle desktopDialogOkRect;
@@ -3215,6 +3418,8 @@ internal sealed class ConnectedClientWindow : Form
         hoverDialogOk = false;
         hoverDialogClose = false;
         desktopEntries = DummyFileEngine.BuildEntries(device);
+        desktopLayoutSize = Size.Empty;
+        hoveredDesktopIcon = -1;
         EnsureWallpaper();
         desktopCloseTimer?.Stop();
         desktopCloseTimer?.Start();
@@ -3352,7 +3557,19 @@ internal sealed class ConnectedClientWindow : Form
             }
             else
             {
+                int prev = hoveredDesktopIcon;
+                hoveredDesktopIcon = -1;
+                for (int i = 0; i < desktopLayout.Count; i++)
+                {
+                    if (desktopLayout[i].CellRect.Contains(pt))
+                    {
+                        hoveredDesktopIcon = i;
+                        break;
+                    }
+                }
                 Cursor = Cursors.Default;
+                if (prev != hoveredDesktopIcon)
+                    Invalidate();
             }
             return;
         }
@@ -3588,6 +3805,68 @@ internal sealed class ConnectedClientWindow : Form
         }
     }
 
+    private void RebuildDesktopLayout(int w, int h, int taskbarH)
+    {
+        if (desktopLayoutSize.Width == w && desktopLayoutSize.Height == h && desktopLayout.Count > 0)
+            return;
+
+        desktopLayout.Clear();
+        desktopLayoutSize = new Size(w, h);
+
+        int usableH = Math.Max(90, h - taskbarH);
+        const int cellW = 78;
+        const int cellH = 88;
+        const int padX = 10;
+        const int padY = 10;
+
+        int cols = Math.Max(2, (w - padX * 2) / cellW);
+        int rows = Math.Max(2, (usableH - padY * 2) / cellH);
+
+        // Build all grid cells and keep (0,0) for Recycle Bin and (0,1) for This PC
+        var freeCells = new List<(int Col, int Row)>();
+        for (int c = 0; c < cols; c++)
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                if (c == 0 && (r == 0 || r == 1))
+                    continue;
+                freeCells.Add((c, r));
+            }
+        }
+
+        // Deterministic Fisher-Yates shuffle per PC so files sit randomly across the desktop without overlapping
+        var rng = DeviceSeed.CreateRandom(device, "desktop-random-grid-v2");
+        for (int i = freeCells.Count - 1; i > 0; i--)
+        {
+            int j = rng.Next(i + 1);
+            (freeCells[i], freeCells[j]) = (freeCells[j], freeCells[i]);
+        }
+
+        void AddAt(int col, int row, string label, Bitmap? realIcon, string fallbackKey)
+        {
+            int cx = padX + col * cellW;
+            int cy = padY + row * cellH;
+            var cell = new Rectangle(cx, cy, cellW - 4, cellH - 6);
+            var icon = new Rectangle(cx + (cell.Width - 36) / 2, cy + 6, 36, 36);
+            var text = new Rectangle(cx + 2, cy + 45, cell.Width - 4, 34);
+            desktopLayout.Add((cell, icon, text, label, realIcon, fallbackKey));
+        }
+
+        AddAt(0, 0, "Recycle Bin", RealWindowsIcons.GetRecycleBin(), "folder");
+        if (rows >= 2)
+            AddAt(0, 1, "This PC", RealWindowsIcons.GetThisPC(), "folder");
+
+        int slotIdx = 0;
+        foreach (var entry in desktopEntries)
+        {
+            if (slotIdx >= freeCells.Count)
+                break;
+
+            var (c, r) = freeCells[slotIdx++];
+            AddAt(c, r, entry.Name, RealWindowsIcons.GetForEntry(entry), entry.IconKey);
+        }
+    }
+
     private void PaintSimulatedDesktop(Graphics g)
     {
         EnsureWallpaper();
@@ -3605,62 +3884,63 @@ internal sealed class ConnectedClientWindow : Form
             g.Clear(WindowsBlue);
         }
 
-        int taskbarH = winVersion == "Windows 11" ? 44 : (winVersion == "Windows 7" ? 38 : 40);
-        int usableH = Math.Max(80, h - taskbarH);
+        int taskbarH = winVersion == "Windows 11" ? 48 : 40;
+        RebuildDesktopLayout(w, h, taskbarH);
 
-        // Paint desktop icons in vertical columns: Recycle Bin first, then exact File Manager entries
-        const int cellW = 84;
-        const int cellH = 86;
-        const int padX = 12;
-        const int padY = 12;
-        int maxRows = Math.Max(1, (usableH - padY * 2) / cellH);
-
-        int totalIcons = 1 + desktopEntries.Count;
-        using var labelFont = new Font("Segoe UI", 8.2F, FontStyle.Regular);
+        using var labelFont = new Font("Segoe UI", 8.25F, FontStyle.Regular);
         using var labelSf = new StringFormat
         {
             Alignment = StringAlignment.Center,
             LineAlignment = StringAlignment.Near,
             Trimming = StringTrimming.EllipsisCharacter
         };
+        using var shadowBr = new SolidBrush(Color.FromArgb(205, 0, 0, 0));
 
-        for (int i = 0; i < totalIcons; i++)
+        for (int i = 0; i < desktopLayout.Count; i++)
         {
-            int col = i / maxRows;
-            int row = i % maxRows;
-            int cx = padX + col * cellW;
-            int cy = padY + row * cellH;
-            if (cx + cellW > w - 8)
-                break;
+            var item = desktopLayout[i];
 
-            Rectangle iconBox = new Rectangle(cx + (cellW - 34) / 2, cy + 4, 34, 34);
-            Rectangle textBox = new Rectangle(cx + 2, cy + 42, cellW - 4, 36);
-
-            string label;
-            if (i == 0)
+            // Real Windows hover highlight tile
+            if (i == hoveredDesktopIcon && !showDesktopErrorDialog)
             {
-                DrawRecycleBinIcon(g, iconBox);
-                label = "Recycle Bin";
-            }
-            else
-            {
-                var entry = desktopEntries[i - 1];
-                label = entry.Name;
-                Image? iconImg = VisualAssets.FileIcons.Images.ContainsKey(entry.IconKey)
-                    ? VisualAssets.FileIcons.Images[entry.IconKey]
-                    : VisualAssets.FileIcons.Images["txt"];
-                if (iconImg is not null)
+                if (winVersion == "Windows 11")
                 {
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.DrawImage(iconImg, iconBox);
+                    using var hp = RoundedRect(item.CellRect, 4);
+                    using var hb = new SolidBrush(Color.FromArgb(62, 255, 255, 255));
+                    using var hpen = new Pen(Color.FromArgb(145, 255, 255, 255), 1f);
+                    g.FillPath(hb, hp);
+                    g.DrawPath(hpen, hp);
+                }
+                else
+                {
+                    using var hb = new SolidBrush(Color.FromArgb(58, 255, 255, 255));
+                    using var hpen = new Pen(Color.FromArgb(150, 255, 255, 255), 1f);
+                    g.FillRectangle(hb, item.CellRect);
+                    g.DrawRectangle(hpen, item.CellRect);
                 }
             }
 
-            // Crisp shadowed white desktop label
-            using var shadowBr = new SolidBrush(Color.FromArgb(185, 0, 0, 0));
-            Rectangle shadowRect = new Rectangle(textBox.X + 1, textBox.Y + 1, textBox.Width, textBox.Height);
-            g.DrawString(label, labelFont, shadowBr, shadowRect, labelSf);
-            g.DrawString(label, labelFont, Brushes.White, textBox, labelSf);
+            // Draw real native Windows Shell icon (with crisp fallback)
+            Image? iconImg = item.RealIcon;
+            if (iconImg is null)
+            {
+                iconImg = VisualAssets.FileIcons.Images.ContainsKey(item.FallbackKey)
+                    ? VisualAssets.FileIcons.Images[item.FallbackKey]
+                    : VisualAssets.FileIcons.Images["txt"];
+            }
+
+            if (iconImg is not null)
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(iconImg, item.IconRect);
+            }
+
+            // Authentic Windows desktop drop-shadow text
+            var s1 = new Rectangle(item.TextRect.X + 1, item.TextRect.Y + 1, item.TextRect.Width, item.TextRect.Height);
+            var s2 = new Rectangle(item.TextRect.X, item.TextRect.Y + 1, item.TextRect.Width, item.TextRect.Height);
+            g.DrawString(item.Label, labelFont, shadowBr, s1, labelSf);
+            g.DrawString(item.Label, labelFont, shadowBr, s2, labelSf);
+            g.DrawString(item.Label, labelFont, Brushes.White, item.TextRect, labelSf);
         }
 
         PaintSimulatedTaskbar(g, w, h, taskbarH);
@@ -3669,221 +3949,327 @@ internal sealed class ConnectedClientWindow : Form
             PaintDesktopErrorDialog(g, w, h);
     }
 
-    private static void DrawRecycleBinIcon(Graphics g, Rectangle r)
-    {
-        int x = r.X + 4;
-        int y = r.Y + 3;
-        int bw = r.Width - 8;
-        int bh = r.Height - 6;
-
-        // Subtle glass bin body
-        PointF[] body =
-        [
-            new(x + 2, y + 6),
-            new(x + bw - 2, y + 6),
-            new(x + bw - 5, y + bh),
-            new(x + 5, y + bh)
-        ];
-        using (var br = new LinearGradientBrush(
-            new Rectangle(x, y + 6, bw, bh),
-            Color.FromArgb(235, 224, 240, 255),
-            Color.FromArgb(225, 165, 200, 232),
-            LinearGradientMode.Vertical))
-        {
-            g.FillPolygon(br, body);
-        }
-        using (var pen = new Pen(Color.FromArgb(200, 96, 136, 175), 1.3f))
-            g.DrawPolygon(pen, body);
-
-        // Rim / lid
-        using (var rimBr = new SolidBrush(Color.FromArgb(240, 210, 230, 248)))
-            g.FillRectangle(rimBr, x, y + 3, bw, 4);
-        using (var rimPen = new Pen(Color.FromArgb(200, 88, 126, 165), 1.2f))
-            g.DrawRectangle(rimPen, x, y + 3, bw, 4);
-
-        // Recycle green accent badge in center
-        using var greenPen = new Pen(Color.FromArgb(230, 34, 139, 64), 1.8f);
-        int cx = x + bw / 2;
-        int cy = y + 16;
-        g.DrawArc(greenPen, cx - 5, cy - 5, 10, 10, 20, 95);
-        g.DrawArc(greenPen, cx - 5, cy - 5, 10, 10, 140, 95);
-        g.DrawArc(greenPen, cx - 5, cy - 5, 10, 10, 260, 95);
-    }
-
     private void PaintSimulatedTaskbar(Graphics g, int w, int h, int taskbarH)
     {
         int ty = h - taskbarH;
         string timeText = DateTime.Now.ToString("h:mm tt");
         string dateText = DateTime.Now.ToString("M/d/yyyy");
+        var explorerIcon = RealWindowsIcons.GetExplorer();
+        var browserIcon = RealWindowsIcons.GetBrowser();
+        var psIcon = RealWindowsIcons.GetPowerShell();
 
         if (winVersion == "Windows 11")
         {
-            using (var bg = new SolidBrush(Color.FromArgb(230, 24, 28, 36)))
+            // Dark Mica / Acrylic frosted taskbar
+            using (var bg = new SolidBrush(Color.FromArgb(234, 28, 30, 34)))
                 g.FillRectangle(bg, 0, ty, w, taskbarH);
-            using (var topLine = new Pen(Color.FromArgb(55, 255, 255, 255)))
+            using (var topLine = new Pen(Color.FromArgb(52, 255, 255, 255)))
                 g.DrawLine(topLine, 0, ty, w, ty);
 
-            // Centered Win11 Start + Search + Explorer + Browser icons
-            int groupW = 160;
-            int gx = (w - groupW) / 2;
+            // Left Widgets Weather indicator
+            if (w >= 640)
+            {
+                using var sunBr = new SolidBrush(Color.FromArgb(250, 204, 21));
+                g.FillEllipse(sunBr, 16, ty + 14, 14, 14);
+                using var cloudBr = new SolidBrush(Color.FromArgb(230, 240, 250));
+                g.FillEllipse(cloudBr, 14, ty + 20, 14, 9);
+                g.FillEllipse(cloudBr, 21, ty + 18, 12, 11);
+
+                using var wFont = new Font("Segoe UI", 8.2F, FontStyle.Regular);
+                using var wSub = new Font("Segoe UI", 7.3F, FontStyle.Regular);
+                g.DrawString("28°C", wFont, Brushes.White, 38, ty + 10);
+                using var dimBr = new SolidBrush(Color.FromArgb(190, 200, 215));
+                g.DrawString("Mostly sunny", wSub, dimBr, 38, ty + 24);
+            }
+
+            // Centered Win11 Start + Search pill + Task View + real OS pinned icons
+            int searchW = w >= 720 ? 156 : 0;
+            int totalCenterW = 36 + (searchW > 0 ? searchW + 10 : 36) + 36 + 38 * 3;
+            int gx = (w - totalCenterW) / 2;
             int iy = ty + (taskbarH - 22) / 2;
 
-            // Win11 4-pane blue Start logo
-            using (var paneBr = new SolidBrush(Color.FromArgb(0, 164, 239)))
+            // Pixel-perfect Windows 11 4-pane gradient blue Start logo
+            Rectangle startBox = new Rectangle(gx + 7, iy + 1, 20, 20);
+            using (var startGrad = new LinearGradientBrush(
+                startBox,
+                Color.FromArgb(96, 205, 255),
+                Color.FromArgb(0, 120, 212),
+                LinearGradientMode.ForwardDiagonal))
             {
-                g.FillRectangle(paneBr, gx + 2, iy + 2, 8, 8);
-                g.FillRectangle(paneBr, gx + 12, iy + 2, 8, 8);
-                g.FillRectangle(paneBr, gx + 2, iy + 12, 8, 8);
-                g.FillRectangle(paneBr, gx + 12, iy + 12, 8, 8);
+                g.FillRectangle(startGrad, startBox.X, startBox.Y, 9, 9);
+                g.FillRectangle(startGrad, startBox.X + 11, startBox.Y, 9, 9);
+                g.FillRectangle(startGrad, startBox.X, startBox.Y + 11, 9, 9);
+                g.FillRectangle(startGrad, startBox.X + 11, startBox.Y + 11, 9, 9);
+            }
+            gx += 38;
+
+            // Rounded Search pill
+            if (searchW > 0)
+            {
+                Rectangle pill = new Rectangle(gx, ty + 9, searchW, 30);
+                using (var pp = RoundedRect(pill, 15))
+                using (var pb = new SolidBrush(Color.FromArgb(56, 60, 68)))
+                using (var ppen = new Pen(Color.FromArgb(75, 255, 255, 255), 1f))
+                {
+                    g.FillPath(pb, pp);
+                    g.DrawPath(ppen, pp);
+                }
+                TryDrawNativeIcon(g, "\uE721", pill.X + 17f, pill.Y + 15f, 13f, Color.FromArgb(220, 226, 234), true);
+                using var sf = new Font("Segoe UI", 8.8F);
+                using var sb = new SolidBrush(Color.FromArgb(205, 212, 222));
+                g.DrawString("Search", sf, sb, pill.X + 30, pill.Y + 7);
+                gx += searchW + 10;
+            }
+            else
+            {
+                TryDrawNativeIcon(g, "\uE721", gx + 16f, ty + taskbarH / 2f, 16f, Color.White, true);
+                gx += 36;
             }
 
-            // Search icon
-            using (var sp = new Pen(Color.FromArgb(225, 232, 240), 1.8f))
+            // Task View icon
+            using (var tvPen = new Pen(Color.FromArgb(220, 226, 234), 1.4f))
             {
-                g.DrawEllipse(sp, gx + 42, iy + 3, 12, 12);
-                g.DrawLine(sp, gx + 52, iy + 13, gx + 57, iy + 18);
+                g.DrawRectangle(tvPen, gx + 8, iy + 5, 11, 10);
+                using var tvFill = new SolidBrush(Color.FromArgb(28, 30, 34));
+                g.FillRectangle(tvFill, gx + 13, iy + 9, 11, 10);
+                g.DrawRectangle(tvPen, gx + 13, iy + 9, 11, 10);
             }
+            gx += 36;
 
-            // File Explorer pinned icon
-            using (var folderBr = new SolidBrush(Color.FromArgb(245, 198, 66)))
+            // Real pinned Windows icons (Explorer, Edge, PowerShell)
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            if (explorerIcon is not null)
             {
-                g.FillRectangle(folderBr, gx + 80, iy + 4, 20, 14);
-                g.FillRectangle(folderBr, gx + 80, iy + 2, 9, 4);
+                g.DrawImage(explorerIcon, gx + 6, ty + 11, 24, 24);
+                // Active running pill indicator
+                using var actBr = new SolidBrush(Color.FromArgb(96, 205, 255));
+                g.FillRectangle(actBr, gx + 11, h - 5, 14, 3);
             }
-            using (var clipBr = new SolidBrush(Color.FromArgb(46, 134, 222)))
-                g.FillRectangle(clipBr, gx + 86, iy + 14, 8, 4);
+            gx += 38;
+            if (browserIcon is not null)
+                g.DrawImage(browserIcon, gx + 6, ty + 11, 24, 24);
+            gx += 38;
+            if (psIcon is not null)
+                g.DrawImage(psIcon, gx + 6, ty + 11, 24, 24);
 
-            // Browser orb pinned icon
-            using (var orbBr = new SolidBrush(Color.FromArgb(14, 165, 233)))
-                g.FillEllipse(orbBr, gx + 120, iy + 2, 18, 18);
-            using (var innerBr = new SolidBrush(Color.FromArgb(34, 197, 94)))
-                g.FillPie(innerBr, gx + 120, iy + 2, 18, 18, 190, 150);
+            // Right system tray (chevron, wifi, volume, battery, right-aligned clock)
+            float midY = ty + taskbarH / 2f;
+            TryDrawNativeIcon(g, "\uE70E", w - 184f, midY, 11f, Color.FromArgb(220, 226, 234), true);
+            TryDrawNativeIcon(g, "\uE701", w - 156f, midY, 14f, Color.White, true);
+            TryDrawNativeIcon(g, "\uE767", w - 134f, midY, 14f, Color.White, true);
+            TryDrawNativeIcon(g, "\uE83F", w - 112f, midY, 14f, Color.White, true);
+
+            Rectangle clockRect = new Rectangle(w - 94, ty + 6, 72, taskbarH - 12);
+            using (var trayFont = new Font("Segoe UI", 8.0F))
+            using (var traySf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
+                g.DrawString($"{timeText}\n{dateText}", trayFont, Brushes.White, clockRect, traySf);
+
+            TryDrawNativeIcon(g, "\uE91C", w - 14f, midY, 13f, Color.FromArgb(215, 222, 232), true);
         }
         else if (winVersion == "Windows 7")
         {
+            // Glossy Windows 7 Aero Glass taskbar
             using (var bg = new LinearGradientBrush(
                 new Rectangle(0, ty, w, taskbarH),
-                Color.FromArgb(220, 48, 84, 128),
-                Color.FromArgb(238, 18, 36, 62),
+                Color.FromArgb(212, 46, 86, 132),
+                Color.FromArgb(236, 14, 30, 54),
                 LinearGradientMode.Vertical))
             {
                 g.FillRectangle(bg, 0, ty, w, taskbarH);
             }
-            using (var topLine = new Pen(Color.FromArgb(150, 190, 220, 250)))
-                g.DrawLine(topLine, 0, ty, w, ty);
+            using (var sheen = new SolidBrush(Color.FromArgb(32, 255, 255, 255)))
+                g.FillRectangle(sheen, 0, ty + 1, w, taskbarH / 2 - 2);
+            using (var topOuter = new Pen(Color.FromArgb(190, 20, 40, 68)))
+                g.DrawLine(topOuter, 0, ty, w, ty);
+            using (var topInner = new Pen(Color.FromArgb(150, 205, 232, 255)))
+                g.DrawLine(topInner, 0, ty + 1, w, ty + 1);
 
-            // Windows 7 Start Orb
-            Rectangle orb = new Rectangle(8, ty + 3, 32, 32);
-            using (var orbBg = new LinearGradientBrush(orb, Color.FromArgb(72, 164, 235), Color.FromArgb(15, 58, 118), LinearGradientMode.Vertical))
+            // Windows 7 Glossy Start Orb
+            Rectangle orb = new Rectangle(7, ty + 2, 36, 36);
+            using (var orbBg = new LinearGradientBrush(orb, Color.FromArgb(88, 184, 248), Color.FromArgb(12, 54, 114), LinearGradientMode.Vertical))
                 g.FillEllipse(orbBg, orb);
-            using (var orbRim = new Pen(Color.FromArgb(200, 215, 238, 255), 1.3f))
+            using (var orbGlow = new SolidBrush(Color.FromArgb(75, 255, 255, 255)))
+                g.FillEllipse(orbGlow, orb.X + 4, orb.Y + 2, orb.Width - 8, 14);
+            using (var orbRim = new Pen(Color.FromArgb(210, 215, 238, 255), 1.3f))
                 g.DrawEllipse(orbRim, orb);
 
+            // Classic 4-color Windows 7 flag inside orb
             using (var rBr = new SolidBrush(Color.FromArgb(242, 80, 34)))
-                g.FillRectangle(rBr, orb.X + 9, orb.Y + 9, 6, 6);
+                g.FillRectangle(rBr, orb.X + 10, orb.Y + 10, 7, 7);
             using (var gBr = new SolidBrush(Color.FromArgb(127, 186, 0)))
-                g.FillRectangle(gBr, orb.X + 17, orb.Y + 9, 6, 6);
+                g.FillRectangle(gBr, orb.X + 19, orb.Y + 10, 7, 7);
             using (var bBr = new SolidBrush(Color.FromArgb(0, 164, 239)))
-                g.FillRectangle(bBr, orb.X + 9, orb.Y + 17, 6, 6);
+                g.FillRectangle(bBr, orb.X + 10, orb.Y + 19, 7, 7);
             using (var yBr = new SolidBrush(Color.FromArgb(255, 185, 0)))
-                g.FillRectangle(yBr, orb.X + 17, orb.Y + 17, 6, 6);
+                g.FillRectangle(yBr, orb.X + 19, orb.Y + 19, 7, 7);
 
-            // Pinned Explorer icon
-            using (var folderBr = new SolidBrush(Color.FromArgb(245, 198, 66)))
-                g.FillRectangle(folderBr, 56, ty + 10, 20, 16);
+            // Pinned Aero glass buttons with real OS icons
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            int px = 56;
+            foreach (var appIco in new[] { browserIcon, explorerIcon, psIcon })
+            {
+                if (appIco is null)
+                    continue;
+                Rectangle slot = new Rectangle(px, ty + 3, 44, taskbarH - 6);
+                using (var sp = RoundedRect(slot, 3))
+                using (var sb = new SolidBrush(Color.FromArgb(35, 255, 255, 255)))
+                using (var spen = new Pen(Color.FromArgb(75, 255, 255, 255)))
+                {
+                    g.FillPath(sb, sp);
+                    g.DrawPath(spen, sp);
+                }
+                g.DrawImage(appIco, px + 10, ty + 8, 24, 24);
+                px += 50;
+            }
+
+            // Tray + Show Desktop Aero glass button
+            float midY = ty + taskbarH / 2f;
+            TryDrawNativeIcon(g, "\uE70E", w - 144f, midY, 10f, Color.White, false);
+            TryDrawNativeIcon(g, "\uE701", w - 122f, midY, 13f, Color.White, false);
+            TryDrawNativeIcon(g, "\uE767", w - 102f, midY, 13f, Color.White, false);
+
+            Rectangle clockRect = new Rectangle(w - 88, ty + 4, 70, taskbarH - 8);
+            using (var trayFont = new Font("Segoe UI", 8.0F))
+            using (var traySf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString($"{timeText}\n{dateText}", trayFont, Brushes.White, clockRect, traySf);
+
+            Rectangle peek = new Rectangle(w - 14, ty + 1, 14, taskbarH - 1);
+            using (var pb = new SolidBrush(Color.FromArgb(48, 255, 255, 255)))
+                g.FillRectangle(pb, peek);
+            using (var pp = new Pen(Color.FromArgb(130, 220, 240, 255)))
+                g.DrawRectangle(pp, peek);
         }
         else
         {
-            // Windows 10 taskbar
-            using (var bg = new SolidBrush(Color.FromArgb(240, 18, 20, 24)))
+            // Pixel-perfect Windows 10 taskbar
+            using (var bg = new SolidBrush(Color.FromArgb(244, 16, 16, 16)))
                 g.FillRectangle(bg, 0, ty, w, taskbarH);
 
-            // Left Windows 10 Start icon
+            // Real perspective-angled Windows 10 Start logo
             using (var wBr = new SolidBrush(Color.White))
             {
-                g.FillRectangle(wBr, 14, ty + 12, 7, 7);
-                g.FillRectangle(wBr, 23, ty + 12, 7, 7);
-                g.FillRectangle(wBr, 14, ty + 21, 7, 7);
-                g.FillRectangle(wBr, 23, ty + 21, 7, 7);
+                PointF[] tl = [new(13, ty + 13.5f), new(20.5f, ty + 12.4f), new(20.5f, ty + 19.3f), new(13, ty + 19.3f)];
+                PointF[] tr = [new(21.8f, ty + 12.2f), new(30.5f, ty + 11f), new(30.5f, ty + 19.3f), new(21.8f, ty + 19.3f)];
+                PointF[] bl = [new(13, ty + 20.6f), new(20.5f, ty + 20.6f), new(20.5f, ty + 27.5f), new(13, ty + 26.4f)];
+                PointF[] br = [new(21.8f, ty + 20.6f), new(30.5f, ty + 20.6f), new(30.5f, ty + 28.9f), new(21.8f, ty + 27.7f)];
+                g.FillPolygon(wBr, tl);
+                g.FillPolygon(wBr, tr);
+                g.FillPolygon(wBr, bl);
+                g.FillPolygon(wBr, br);
             }
 
-            // White search box
-            Rectangle searchBox = new Rectangle(46, ty + 4, Math.Min(210, Math.Max(110, w / 4)), taskbarH - 8);
+            // Crisp white Windows 10 search box
+            int sw = Math.Min(235, Math.Max(120, w / 4));
+            Rectangle searchBox = new Rectangle(46, ty + 1, sw, taskbarH - 2);
             g.FillRectangle(Brushes.White, searchBox);
-            using (var sp = new Pen(Color.FromArgb(90, 90, 90), 1.4f))
+            using (var sbPen = new Pen(Color.FromArgb(210, 210, 210)))
+                g.DrawRectangle(sbPen, searchBox);
+            TryDrawNativeIcon(g, "\uE721", searchBox.X + 18f, ty + taskbarH / 2f, 14f, Color.FromArgb(40, 40, 40), false);
+            using (var sf = new Font("Segoe UI", 9.0F))
+            using (var sb = new SolidBrush(Color.FromArgb(72, 72, 72)))
+                g.DrawString("Type here to search", sf, sb, searchBox.X + 34, ty + 11);
+
+            // Real pinned Windows 10 icons (Edge, File Explorer, PowerShell)
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            int px = searchBox.Right + 14;
+            if (browserIcon is not null)
+                g.DrawImage(browserIcon, px, ty + 8, 24, 24);
+            px += 42;
+            if (explorerIcon is not null)
             {
-                g.DrawEllipse(sp, searchBox.X + 10, searchBox.Y + 9, 10, 10);
-                g.DrawLine(sp, searchBox.X + 18, searchBox.Y + 18, searchBox.X + 22, searchBox.Y + 22);
+                g.DrawImage(explorerIcon, px, ty + 8, 24, 24);
+                using var activeLine = new SolidBrush(Color.FromArgb(118, 185, 237));
+                g.FillRectangle(activeLine, px - 4, h - 2, 32, 2);
             }
-            using (var sf = new Font("Segoe UI", 8.8F))
-            using (var sb = new SolidBrush(Color.FromArgb(95, 95, 95)))
-                g.DrawString("Type here to search", sf, sb, searchBox.X + 30, searchBox.Y + 7);
+            px += 42;
+            if (psIcon is not null)
+                g.DrawImage(psIcon, px, ty + 8, 24, 24);
 
-            // Pinned Explorer icon
-            int px = searchBox.Right + 16;
-            using (var folderBr = new SolidBrush(Color.FromArgb(245, 198, 66)))
-                g.FillRectangle(folderBr, px, ty + 12, 20, 15);
-            using (var orbBr = new SolidBrush(Color.FromArgb(14, 165, 233)))
-                g.FillEllipse(orbBr, px + 36, ty + 11, 18, 18);
-        }
+            // Right system tray (chevron, wifi, volume, clock, Action Center, Show Desktop sliver)
+            float midY = ty + taskbarH / 2f;
+            TryDrawNativeIcon(g, "\uE70E", w - 178f, midY, 10f, Color.White, false);
+            TryDrawNativeIcon(g, "\uE701", w - 154f, midY, 14f, Color.White, false);
+            TryDrawNativeIcon(g, "\uE767", w - 132f, midY, 14f, Color.White, false);
 
-        // System tray + clock on right
-        Rectangle clockRect = new Rectangle(w - 86, ty + 4, 78, taskbarH - 8);
-        using (var trayFont = new Font("Segoe UI", 8.0F))
-        using (var traySf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-        {
-            g.DrawString($"{timeText}\n{dateText}", trayFont, Brushes.White, clockRect, traySf);
-        }
+            Rectangle clockRect = new Rectangle(w - 116, ty + 4, 72, taskbarH - 8);
+            using (var trayFont = new Font("Segoe UI", 8.0F))
+            using (var traySf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString($"{timeText}\n{dateText}", trayFont, Brushes.White, clockRect, traySf);
 
-        // Network & volume mini icons in tray
-        int trayX = w - 124;
-        int trayY = ty + (taskbarH - 16) / 2;
-        if (!TryDrawNativeIcon(g, "\uE701", trayX + 9f, trayY + 8f, 13f, Color.White, winVersion == "Windows 11"))
-        {
-            using var p = new Pen(Color.White, 1.3f);
-            g.DrawArc(p, trayX + 2, trayY + 2, 12, 12, 225, 90);
+            TryDrawNativeIcon(g, "\uE91C", w - 28f, midY, 14f, Color.White, false);
+
+            // Classic Windows 10 Show Desktop vertical divider line
+            using var peekLine = new Pen(Color.FromArgb(95, 255, 255, 255));
+            g.DrawLine(peekLine, w - 6, ty + 1, w - 6, h - 1);
         }
     }
 
     private void PaintDesktopErrorDialog(Graphics g, int w, int h)
     {
-        // Subtle dim backdrop
-        using (var dim = new SolidBrush(Color.FromArgb(75, 0, 0, 0)))
+        using (var dim = new SolidBrush(Color.FromArgb(65, 0, 0, 0)))
             g.FillRectangle(dim, 0, 0, w, h);
 
-        int dw = Math.Min(396, w - 40);
-        int dh = 154;
+        int dw = Math.Min(402, w - 40);
+        int dh = 156;
         int dx = (w - dw) / 2;
         int dy = (h - dh) / 2;
         desktopDialogRect = new Rectangle(dx, dy, dw, dh);
+        bool isWin11 = winVersion == "Windows 11";
+        bool isWin7 = winVersion == "Windows 7";
 
-        // Soft drop shadow
-        using (var sh = new SolidBrush(Color.FromArgb(95, 0, 0, 0)))
-            g.FillRectangle(sh, dx + 4, dy + 6, dw, dh);
+        // Authentic soft window shadow
+        for (int s = 6; s >= 1; s--)
+        {
+            using var sh = new SolidBrush(Color.FromArgb(14, 0, 0, 0));
+            if (isWin11)
+            {
+                using var sp = RoundedRect(new Rectangle(dx - s / 2, dy + s, dw + s, dh + s / 2), 8);
+                g.FillPath(sh, sp);
+            }
+            else
+            {
+                g.FillRectangle(sh, dx - s / 2, dy + s, dw + s, dh + s / 2);
+            }
+        }
 
         // Main white dialog body
-        g.FillRectangle(Brushes.White, desktopDialogRect);
+        if (isWin11)
+        {
+            using var bodyPath = RoundedRect(desktopDialogRect, 8);
+            g.FillPath(Brushes.White, bodyPath);
+        }
+        else
+        {
+            g.FillRectangle(Brushes.White, desktopDialogRect);
+        }
+
+        // Windows 7 Aero blue glass title bar
+        if (isWin7)
+        {
+            Rectangle tb = new Rectangle(dx, dy, dw, 30);
+            using var aero = new LinearGradientBrush(tb, Color.FromArgb(205, 228, 248), Color.FromArgb(168, 206, 238), LinearGradientMode.Vertical);
+            g.FillRectangle(aero, tb);
+        }
 
         // Footer bar
-        Rectangle footerRect = new Rectangle(dx, dy + dh - 48, dw, 48);
+        Rectangle footerRect = new Rectangle(dx + 1, dy + dh - 48, dw - 2, 47);
         using (var footerBr = new SolidBrush(Color.FromArgb(240, 240, 240)))
             g.FillRectangle(footerBr, footerRect);
         using (var divPen = new Pen(Color.FromArgb(223, 223, 223)))
-            g.DrawLine(divPen, dx, footerRect.Top, dx + dw, footerRect.Top);
+            g.DrawLine(divPen, dx + 1, footerRect.Top, dx + dw - 1, footerRect.Top);
 
-        // Title bar
-        Rectangle titleRect = new Rectangle(dx, dy, dw, 32);
-        using (var titleFont = new Font("Segoe UI", 9.5F, FontStyle.Regular))
+        // Title bar text
+        using (var titleFont = new Font("Segoe UI", 9.2F, FontStyle.Regular))
             g.DrawString("Windows", titleFont, Brushes.Black, dx + 12, dy + 8);
 
         // Close 'X' button
-        desktopDialogCloseRect = new Rectangle(dx + dw - 38, dy + 1, 37, 30);
+        desktopDialogCloseRect = new Rectangle(dx + dw - 38, dy + 1, 37, 29);
         if (hoverDialogClose)
         {
             using var redBr = new SolidBrush(Color.FromArgb(232, 17, 35));
             g.FillRectangle(redBr, desktopDialogCloseRect);
         }
-        using (var xPen = new Pen(hoverDialogClose ? Color.White : Color.FromArgb(80, 80, 80), 1.3f))
+        using (var xPen = new Pen(hoverDialogClose ? Color.White : Color.FromArgb(75, 75, 75), 1.25f))
         {
             int cx = desktopDialogCloseRect.X + desktopDialogCloseRect.Width / 2;
             int cy = desktopDialogCloseRect.Y + desktopDialogCloseRect.Height / 2;
@@ -3891,35 +4277,60 @@ internal sealed class ConnectedClientWindow : Form
             g.DrawLine(xPen, cx + 4, cy - 4, cx - 4, cy + 4);
         }
 
-        // Red error circle with white X
-        Rectangle errIcon = new Rectangle(dx + 22, dy + 50, 34, 34);
-        using (var errBr = new SolidBrush(Color.FromArgb(216, 40, 40)))
-            g.FillEllipse(errBr, errIcon);
-        using (var errX = new Pen(Color.White, 2.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        // Real native Windows SystemIcons.Error icon
+        Rectangle errIcon = new Rectangle(dx + 22, dy + 50, 32, 32);
+        var realErr = RealWindowsIcons.GetSystemErrorIcon();
+        if (realErr is not null)
         {
-            g.DrawLine(errX, errIcon.X + 10, errIcon.Y + 10, errIcon.Right - 10, errIcon.Bottom - 10);
-            g.DrawLine(errX, errIcon.Right - 10, errIcon.Y + 10, errIcon.X + 10, errIcon.Bottom - 10);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(realErr, errIcon);
+        }
+        else
+        {
+            using var errBr = new SolidBrush(Color.FromArgb(216, 40, 40));
+            g.FillEllipse(errBr, errIcon);
         }
 
         // Exact requested message text
-        Rectangle msgRect = new Rectangle(errIcon.Right + 16, dy + 48, dw - (errIcon.Right - dx) - 30, 46);
-        using (var msgFont = new Font("Segoe UI", 9.8F, FontStyle.Regular))
+        Rectangle msgRect = new Rectangle(errIcon.Right + 16, dy + 46, dw - (errIcon.Right - dx) - 28, 46);
+        using (var msgFont = new Font("Segoe UI", 9.6F, FontStyle.Regular))
         using (var msgSf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
             g.DrawString("Unexpected external activity detected", msgFont, Brushes.Black, msgRect, msgSf);
 
-        // Reactive OK button
-        desktopDialogOkRect = new Rectangle(dx + dw - 96, dy + dh - 36, 80, 26);
-        using (var okBg = new SolidBrush(hoverDialogOk ? Color.FromArgb(229, 241, 251) : Color.FromArgb(225, 225, 225)))
+        // Authentic Windows OK button
+        desktopDialogOkRect = new Rectangle(dx + dw - 96, dy + dh - 36, 82, 26);
+        if (isWin11)
+        {
+            using var okPath = RoundedRect(desktopDialogOkRect, 4);
+            using var okBg = new SolidBrush(hoverDialogOk ? Color.FromArgb(236, 244, 252) : Color.White);
+            using var okBorder = new Pen(Color.FromArgb(0, 103, 192), 1.4f);
+            g.FillPath(okBg, okPath);
+            g.DrawPath(okBorder, okPath);
+        }
+        else
+        {
+            using var okBg = new SolidBrush(hoverDialogOk ? Color.FromArgb(229, 241, 251) : Color.FromArgb(225, 225, 225));
+            using var okBorder = new Pen(Color.FromArgb(0, 120, 215), hoverDialogOk ? 1.8f : 1.4f);
             g.FillRectangle(okBg, desktopDialogOkRect);
-        using (var okBorder = new Pen(Color.FromArgb(0, 120, 215), hoverDialogOk ? 1.8f : 1.4f))
             g.DrawRectangle(okBorder, desktopDialogOkRect);
+        }
+
         using (var okFont = new Font("Segoe UI", 9.0F, FontStyle.Regular))
         using (var okSf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             g.DrawString("OK", okFont, Brushes.Black, desktopDialogOkRect, okSf);
 
-        // Outer crisp window border
-        using (var borderPen = new Pen(Color.FromArgb(0, 120, 215), 1.2f))
+        // Crisp outer dialog border
+        if (isWin11)
+        {
+            using var borderPath = RoundedRect(desktopDialogRect, 8);
+            using var borderPen = new Pen(Color.FromArgb(120, 120, 120), 1f);
+            g.DrawPath(borderPen, borderPath);
+        }
+        else
+        {
+            using var borderPen = new Pen(Color.FromArgb(0, 120, 215), 1.2f);
             g.DrawRectangle(borderPen, desktopDialogRect);
+        }
     }
 
     private void PaintSelfDesktop(Graphics g)
