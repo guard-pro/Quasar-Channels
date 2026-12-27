@@ -3832,14 +3832,13 @@ internal sealed class ConnectedClientWindow : Form
         using (var trayFont = new Font("Segoe UI", 8.0F))
         using (var traySf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
         {
-            g.DrawString($"{timeText}
-{dateText}", trayFont, Brushes.White, clockRect, traySf);
+            g.DrawString($"{timeText}\n{dateText}", trayFont, Brushes.White, clockRect, traySf);
         }
 
         // Network & volume mini icons in tray
         int trayX = w - 124;
         int trayY = ty + (taskbarH - 16) / 2;
-        if (!TryDrawNativeIcon(g, "", new Rectangle(trayX, trayY, 18, 16), Color.White, 13f))
+        if (!TryDrawNativeIcon(g, "\uE701", new Rectangle(trayX, trayY, 18, 16), Color.White, 13f))
         {
             using var p = new Pen(Color.White, 1.3f);
             g.DrawArc(p, trayX + 2, trayY + 2, 12, 12, 225, 90);
