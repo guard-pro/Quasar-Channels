@@ -462,39 +462,7 @@ internal static class Store
         File.Move(temp, GliFilePath, true);
     }
 
-    public sealed record ProcessorDemoSettings(bool Enabled = false, int Level = 1);
 
-    private static string ProcessorDemoFilePath =>
-        Path.Combine(DirectoryPath, "processor_demo.json");
-
-    public static ProcessorDemoSettings LoadProcessorDemo()
-    {
-        try
-        {
-            if (!File.Exists(ProcessorDemoFilePath))
-                return new ProcessorDemoSettings(false, 1);
-
-            var data = JsonSerializer.Deserialize<ProcessorDemoSettings>(
-                File.ReadAllText(ProcessorDemoFilePath, Encoding.UTF8));
-            if (data is null)
-                return new ProcessorDemoSettings(false, 1);
-
-            return new ProcessorDemoSettings(data.Enabled, Math.Clamp(data.Level, 1, 10));
-        }
-        catch
-        {
-            return new ProcessorDemoSettings(false, 1);
-        }
-    }
-
-    public static void SaveProcessorDemo(bool enabled, int level)
-    {
-        Directory.CreateDirectory(DirectoryPath);
-        var payload = new ProcessorDemoSettings(enabled, Math.Clamp(level, 1, 10));
-        var temp = ProcessorDemoFilePath + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(payload), Encoding.UTF8);
-        File.Move(temp, ProcessorDemoFilePath, true);
-    }
 
     public static string WallpapersDirectory =>
         Path.Combine(DirectoryPath, "wallpapers");
@@ -1252,26 +1220,17 @@ internal sealed class MainWindow : Form
 
         var about = UI.Item(
             "About",
-            () =>
-            {
-                var demo = Store.LoadProcessorDemo();
-                string demoLine = demo.Enabled
-                    ? $"\n\nVT: 3awq12\nRedirect: 74.214.172.36"
-                    : "\n\nExternal Tunnel: 0.\nClient Hash: 4473193";
-
-                MessageBox.Show(
-                    this,
-                    Program.AppName +
-                    "\nQuasar 17.4v (g6uaf153o - self version)" +
-                    "\nHosting at 5.25.2.1 (Listening @channels.tuta.eu)." +
-                    "\nGrip:162.35.101.200 user@remoteuser." +
-                    "\nKey:7ha561jp67ho (Keep this build private)." +
-                    "\nStatus: Active (0 errors)" +
-                    demoLine,
-                    "About",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Information);
-            });
+            () => MessageBox.Show(
+                this,
+                Program.AppName +
+                "\nQuasar 17.4v (g6uaf153o - self version)" +
+                "\nHosting at 5.25.2.1 (Listening @channels.tuta.eu)." +
+                "\nGrip:162.35.101.200 user@remoteuser." +
+                "\nKey:7ha561jp67ho (Keep this build private)." +
+                "\nStatus: Active (0 errors)",
+                "About",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information));
 
         menu.Items.AddRange(
         [
@@ -1576,16 +1535,10 @@ internal sealed class MainWindow : Form
 
     private void UpdateStatus()
     {
-        var demo = Store.LoadProcessorDemo();
-        string demoStatus = demo.Enabled
-            ? $"  "
-            : "";
-
         status.Text =
             $"Live clients: {records.Count}  |  " +
             $"Selected: {grid.SelectedItems.Count}  |  " +
             "Client connections — live clients" +
-            demoStatus +
             (storageAvailable
                 ? ""
                 : "  |  Client data error: editing disabled");
@@ -2919,6 +2872,14 @@ internal static class RealWindowsIcons
                    ?? ExtractFromFile(Path.Combine(sys, "cmd.exe"), 0);
         });
 
+    public static Bitmap? GetNotepad() =>
+        GetOrLoad("__notepad__", () =>
+        {
+            string sys = Environment.GetFolderPath(Environment.SpecialFolder.System);
+            return ExtractFromFile(Path.Combine(sys, "notepad.exe"), 0)
+                   ?? ExtractShellTypeIcon("file.txt", FILE_ATTRIBUTE_NORMAL);
+        });
+
     public static Bitmap? GetSystemErrorIcon() =>
         GetOrLoad("__syserror__", () =>
         {
@@ -4141,11 +4102,14 @@ internal sealed class ConnectedClientWindow : Form
                 g.DrawImage(iconImg, item.IconRect);
             }
 
-            // Authentic Windows desktop drop-shadow text
-            var s1 = new Rectangle(item.TextRect.X + 1, item.TextRect.Y + 1, item.TextRect.Width, item.TextRect.Height);
-            var s2 = new Rectangle(item.TextRect.X, item.TextRect.Y + 1, item.TextRect.Width, item.TextRect.Height);
-            g.DrawString(item.Label, labelFont, shadowBr, s1, labelSf);
-            g.DrawString(item.Label, labelFont, shadowBr, s2, labelSf);
+            // Authentic soft multi-point Windows desktop drop-shadow text
+            using (var softShadow = new SolidBrush(Color.FromArgb(135, 0, 0, 0)))
+            {
+                g.DrawString(item.Label, labelFont, softShadow, new Rectangle(item.TextRect.X - 1, item.TextRect.Y + 1, item.TextRect.Width, item.TextRect.Height), labelSf);
+                g.DrawString(item.Label, labelFont, softShadow, new Rectangle(item.TextRect.X + 1, item.TextRect.Y, item.TextRect.Width, item.TextRect.Height), labelSf);
+            }
+            g.DrawString(item.Label, labelFont, shadowBr, new Rectangle(item.TextRect.X + 1, item.TextRect.Y + 1, item.TextRect.Width, item.TextRect.Height), labelSf);
+            g.DrawString(item.Label, labelFont, shadowBr, new Rectangle(item.TextRect.X, item.TextRect.Y + 1, item.TextRect.Width, item.TextRect.Height), labelSf);
             g.DrawString(item.Label, labelFont, Brushes.White, item.TextRect, labelSf);
         }
 
@@ -4164,6 +4128,11 @@ internal sealed class ConnectedClientWindow : Form
         var explorerIcon = RealWindowsIcons.GetExplorer();
         var browserIcon = RealWindowsIcons.GetBrowser();
         var psIcon = RealWindowsIcons.GetPowerShell();
+        var notepadIcon = RealWindowsIcons.GetNotepad();
+        var wRng = DeviceSeed.CreateRandom(device, "weather-display");
+        int tempC = wRng.Next(14, 33);
+        string[] conditions = ["Mostly sunny", "Partly cloudy", "Clear", "Fair"];
+        string condText = conditions[wRng.Next(conditions.Length)];
 
         if (winVersion == "Windows 11")
         {
@@ -4184,14 +4153,14 @@ internal sealed class ConnectedClientWindow : Form
 
                 using var wFont = new Font("Segoe UI", 8.2F, FontStyle.Regular);
                 using var wSub = new Font("Segoe UI", 7.3F, FontStyle.Regular);
-                g.DrawString("26°C", wFont, Brushes.White, 38, ty + 10);
+                g.DrawString($"{tempC}°C", wFont, Brushes.White, 38, ty + 10);
                 using var dimBr = new SolidBrush(Color.FromArgb(190, 200, 215));
-                g.DrawString("Mostly sunny", wSub, dimBr, 38, ty + 24);
+                g.DrawString(condText, wSub, dimBr, 38, ty + 24);
             }
 
             // Centered Win11 Start + Search pill + Task View + real OS pinned icons
             int searchW = w >= 720 ? 156 : 0;
-            int totalCenterW = 38 + (searchW > 0 ? searchW + 10 : 36) + 36 + 40 * 3;
+            int totalCenterW = 38 + (searchW > 0 ? searchW + 10 : 36) + 36 + 40 * 4;
             int gx = (w - totalCenterW) / 2;
             int iy = ty + (taskbarH - 22) / 2;
 
@@ -4261,6 +4230,9 @@ internal sealed class ConnectedClientWindow : Form
             gx += 40;
             if (psIcon is not null)
                 g.DrawImage(psIcon, gx + 7, ty + 11, 24, 24);
+            gx += 40;
+            if (notepadIcon is not null)
+                g.DrawImage(notepadIcon, gx + 7, ty + 11, 24, 24);
 
             // Right system tray (chevron, quick-settings cluster, right-aligned country clock)
             float midY = ty + taskbarH / 2f;
@@ -4321,7 +4293,7 @@ internal sealed class ConnectedClientWindow : Form
             // Pinned Aero glass buttons with real OS icons
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             int px = 56;
-            foreach (var appIco in new[] { browserIcon, explorerIcon, psIcon })
+            foreach (var appIco in new[] { browserIcon, explorerIcon, notepadIcon, psIcon })
             {
                 if (appIco is null)
                     continue;
@@ -4403,17 +4375,20 @@ internal sealed class ConnectedClientWindow : Form
             px += 42;
             if (psIcon is not null)
                 g.DrawImage(psIcon, px, ty + 8, 24, 24);
+            px += 42;
+            if (notepadIcon is not null)
+                g.DrawImage(notepadIcon, px, ty + 8, 24, 24);
 
             // Right system tray: optional Weather pill + chevron, wifi, volume, ENG, country clock, Action Center, Show Desktop
             float midY = ty + taskbarH / 2f;
             if (w >= 760)
             {
                 using var sunBr = new SolidBrush(Color.FromArgb(250, 204, 21));
-                g.FillEllipse(sunBr, w - 304, ty + 12, 12, 12);
+                g.FillEllipse(sunBr, w - 314, ty + 12, 12, 12);
                 using var cloudBr = new SolidBrush(Color.FromArgb(230, 240, 250));
-                g.FillEllipse(cloudBr, w - 306, ty + 18, 12, 8);
+                g.FillEllipse(cloudBr, w - 316, ty + 18, 12, 8);
                 using var wf = new Font("Segoe UI", 8.2F);
-                g.DrawString("26°C Clear", wf, Brushes.White, w - 288, ty + 12);
+                g.DrawString($"{tempC}°C {condText}", wf, Brushes.White, w - 298, ty + 12);
             }
 
             TryDrawNativeIcon(g, "\uE70E", w - 208f, midY, 10f, Color.White, false);
@@ -7458,16 +7433,12 @@ internal sealed class ManageWindow : Form
     {
         try
         {
-            var currentDemo = Store.LoadProcessorDemo();
-            using var dialog = new GliEditor(Store.LoadGli(), currentDemo.Enabled, currentDemo.Level);
+            using var dialog = new GliEditor(Store.LoadGli());
             if (dialog.ShowDialog(this) != DialogResult.OK)
                 return;
 
             Store.SaveGli(dialog.ContentText);
-            Store.SaveProcessorDemo(dialog.ProcessorDemoEnabled, dialog.ProcessorDemoLevel);
-            log(dialog.ProcessorDemoEnabled
-                ? $"GLI updated (Safe Demo ON: {dialog.ProcessorDemoLevel}/10)"
-                : "GLI updated (Safe Demo OFF)");
+            log("GLI text updated");
         }
         catch (Exception ex)
         {
@@ -7479,20 +7450,16 @@ internal sealed class ManageWindow : Form
 internal sealed class GliEditor : Form
 {
     private readonly TextBox input = new();
-    private readonly ToggleSwitch demoToggle = new();
-    private readonly NumericUpDown demoLevelInput = new();
 
     public string ContentText => input.Text;
-    public bool ProcessorDemoEnabled => demoToggle.Checked;
-    public int ProcessorDemoLevel => (int)demoLevelInput.Value;
 
-    public GliEditor(string initialText, bool initialDemoEnabled = false, int initialDemoLevel = 1)
+    public GliEditor(string initialText)
     {
         UI.Style(
             this,
-            "gli — Command output & Safe Demo",
-            640,
-            510);
+            "gli — Command output",
+            620,
+            400);
 
         StartPosition = FormStartPosition.CenterParent;
 
@@ -7508,74 +7475,9 @@ internal sealed class GliEditor : Form
         var contentPanel = new Panel
         {
             Dock = DockStyle.Fill,
-            Padding = new Padding(12, 12, 12, 6)
+            Padding = new Padding(12)
         };
         contentPanel.Controls.Add(input);
-
-        // Transparent, off-by-default classroom demo section (1-10 simulated workers)
-        var demoOuter = new Panel
-        {
-            Dock = DockStyle.Bottom,
-            Height = 114,
-            Padding = new Padding(12, 4, 12, 6)
-        };
-
-        var demoGroup = new GroupBox
-        {
-            Text = "Testing processor (Safe Demo — off by default)",
-            Dock = DockStyle.Fill,
-            Padding = new Padding(10, 8, 10, 8)
-        };
-
-        var demoRow = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 32,
-            WrapContents = false,
-            AutoSize = false
-        };
-
-        var toggleLabel = new Label
-        {
-            Text = "Enable safe demo:",
-            AutoSize = true,
-            Padding = new Padding(0, 5, 6, 0)
-        };
-
-        demoToggle.Checked = initialDemoEnabled;
-        demoToggle.Margin = new Padding(0, 2, 18, 0);
-
-        var levelLabel = new Label
-        {
-            Text = "Simulated workers (1–10):",
-            AutoSize = true,
-            Padding = new Padding(0, 5, 6, 0)
-        };
-
-        demoLevelInput.Minimum = 1;
-        demoLevelInput.Maximum = 10;
-        demoLevelInput.Value = Math.Clamp(initialDemoLevel, 1, 10);
-        demoLevelInput.Width = 58;
-        demoLevelInput.Enabled = initialDemoEnabled;
-
-        demoToggle.CheckedChanged += (_, _) =>
-        {
-            demoLevelInput.Enabled = demoToggle.Checked;
-        };
-
-        demoRow.Controls.AddRange([toggleLabel, demoToggle, levelLabel, demoLevelInput]);
-
-        var demoNote = new Label
-        {
-            Dock = DockStyle.Fill,
-            ForeColor = Color.DimGray,
-            Font = new Font("Segoe UI", 8.5F),
-            Text = "Harmless local classroom demo: shows the active worker count in the status bar and About dialog. Does not open external sites or stress CPU/GPU."
-        };
-
-        demoGroup.Controls.Add(demoNote);
-        demoGroup.Controls.Add(demoRow);
-        demoOuter.Controls.Add(demoGroup);
 
         var save = new Button
         {
@@ -7603,7 +7505,6 @@ internal sealed class GliEditor : Form
         bar.Controls.AddRange([cancel, save]);
 
         Controls.Add(contentPanel);
-        Controls.Add(demoOuter);
         Controls.Add(bar);
 
         CancelButton = cancel;
