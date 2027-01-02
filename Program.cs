@@ -3546,10 +3546,10 @@ internal static class RealWindowsIcons
     }
 }
 
-
 internal sealed class ConnectedClientWindow : Form
 {
     private static readonly Color WindowsBlue = Color.FromArgb(0, 120, 215);
+    private readonly string expectedPassword;
 
     private enum ScreenPhase
     {
@@ -3570,1528 +3570,3283 @@ internal sealed class ConnectedClientWindow : Form
     }
 
     private readonly Device device;
-    private readonly string windowsVersion;
+    private readonly System.Windows.Forms.Timer animTimer = new();
+    private readonly System.Windows.Forms.Timer delayTimer = new() { Interval = 300_000 };
+    private readonly System.Windows.Forms.Timer? glitchExitTimer;
+    private readonly System.Windows.Forms.Timer? loginRevealTimer;
+    private readonly System.Windows.Forms.Timer? loginCloseTimer;
+    private readonly System.Windows.Forms.Timer? loginLagTimer;
+    private readonly System.Windows.Forms.Timer? submitLagTimer;
+    private readonly System.Windows.Forms.Timer? selfRevealTimer;
+    private readonly System.Windows.Forms.Timer? selfCaptureTimer;
+    private readonly System.Windows.Forms.Timer? welcomeDoneTimer;
+    private readonly System.Windows.Forms.Timer? desktopRevealTimer;
+    private readonly System.Windows.Forms.Timer? desktopCloseTimer;
+    private readonly System.Windows.Forms.Timer desktopClockTimer = new() { Interval = 15_000 };
+    private readonly System.Windows.Forms.Timer powerActionTimer = new() { Interval = 1800 };
+    private readonly Stopwatch clock = Stopwatch.StartNew();
+    private readonly Random lagRng = new();
+    private readonly bool glitchMode;
+    private readonly bool selfDesktopMode;
+    private readonly bool showLoginMode;
+    private readonly bool autoCloseLogin;
+    private readonly bool showDesktopMode;
+    private readonly bool closeDesktopAfter20s;
+    private readonly string winVersion;
     private readonly string displayName;
-    private readonly string expectedPassword;
 
     private ScreenPhase phase = ScreenPhase.Buffering;
     private ActiveFlyout flyout = ActiveFlyout.None;
-
-    private Bitmap? wallpaperBitmap;
-    private Bitmap? blurredWallpaperBitmap;
-    private Bitmap? selfScreenBitmap;
-    private string? resolvedWallpaperPath;
-
-    private readonly List<DummyFileEngine.DummyEntry> desktopEntries;
-    private readonly Dictionary<string, Rectangle> desktopIconRects = new(StringComparer.OrdinalIgnoreCase);
-    private string? selectedDesktopItem;
-
-    private readonly System.Windows.Forms.Timer animTimer = new() { Interval = 33 };
-    private readonly System.Windows.Forms.Timer phaseTimer = new();
-    private readonly System.Windows.Forms.Timer autoCloseTimer = new();
-    private readonly System.Windows.Forms.Timer clockTimer = new() { Interval = 1000 };
-    private readonly System.Windows.Forms.Timer selfCaptureTimer = new() { Interval = 180 };
-
-    private float spinnerAngle;
-    private int bufferTicks;
-    private bool showingError;
-    private string errorMessage = "";
-    private bool signingIn;
-    private int signInTicks;
     private string powerActionText = "";
-    private bool highContrastMode;
-    private bool magnifierOn;
+    private bool powerActionRestart;
+
+    private bool showDelayedText;
+    private bool checkingPassword;
+    private bool signedIn;
+    private bool highContrast;
+    private bool largeText;
+    private bool airplaneMode;
+    private string loginFeedback = "";
+    private double renderedElapsed;
+    private Bitmap? wallpaperCache;
+    private Size wallpaperSize;
+    private string? resolvedOnlineWallpaperPath;
+    private Bitmap? selfFrame;
+    private Rectangle selfDisconnectRect;
+    private bool hoverSelfDisconnect;
+    private List<DummyFileEngine.DummyEntry> desktopEntries = [];
+    private readonly List<(Rectangle CellRect, Rectangle IconRect, Rectangle TextRect, string Label, Bitmap? RealIcon, string FallbackKey)> desktopLayout = [];
+    private Size desktopLayoutSize;
+    private int hoveredDesktopIcon = -1;
+    private bool showDesktopErrorDialog;
+    private Rectangle desktopDialogRect;
+    private Rectangle desktopDialogOkRect;
+    private Rectangle desktopDialogCloseRect;
+    private bool hoverDialogOk;
+    private bool hoverDialogClose;
 
     private readonly TextBox passwordBox = new();
-    private readonly Button submitBtn = new();
-    private readonly Button eyeBtn = new();
-    private bool revealPassword;
 
-    private Rectangle networkBtnRect;
+    // Hit-test rectangles for reactive login buttons
+    private Rectangle submitRect;
+    private Rectangle netBtnRect;
     private Rectangle easeBtnRect;
     private Rectangle powerBtnRect;
     private Rectangle flyoutRect;
-    private readonly List<(Rectangle Rect, string Label, Action Click)> flyoutItems = [];
-    private Rectangle startBtnRect;
-    private bool startMenuOpen;
-    private Rectangle startMenuRect;
-    private bool showDesktopErrorDialog;
-    private Rectangle desktopErrorOkRect;
-    private Rectangle desktopErrorCloseRect;
+    private readonly List<(Rectangle Bounds, string IconKind, string Label, bool? ToggleState, Action OnClick)> flyoutItems = new();
+    private int hoveredButton = -1; // 0=submit, 1=net, 2=ease, 3=power
+    private int hoveredFlyoutIndex = -1;
 
-    public ConnectedClientWindow(Device device)
+    private const int DotCount = 5;
+    private const double CycleSeconds = 5.4;
+    private const double DotDelaySeconds = 0.27;
+    private const double ActiveSpanSeconds = 4.1;
+
+    public ConnectedClientWindow(Device target)
     {
-        this.device = device;
-        windowsVersion = WallpaperStudio.NormalizeVersion(device.LoginWindowsVersion);
+        device = target;
+        glitchMode = device.Glitch;
+        selfDesktopMode = device.SelfDesktop;
+        showLoginMode = device.ShowLoginScreen;
+        autoCloseLogin = device.AutoCloseLogin;
+        showDesktopMode = device.ShowDesktop;
+        closeDesktopAfter20s = device.ShowDesktop && device.CloseDesktopAfter20s;
+        winVersion = WallpaperStudio.NormalizeVersion(device.LoginWindowsVersion);
         displayName = string.IsNullOrWhiteSpace(device.LoginDisplayName)
             ? DeviceSeed.ExtractUser(device)
             : device.LoginDisplayName.Trim();
-        expectedPassword = string.IsNullOrWhiteSpace(device.LoginPassword)
+        expectedPassword = string.IsNullOrEmpty(device.LoginPassword)
             ? "Bradon123"
             : device.LoginPassword;
-        desktopEntries = DummyFileEngine.BuildEntries(device);
 
-        Text = $"Remote Desktop - {device.UserPC} ({device.IP})";
-        ClientSize = new Size(1120, 680);
-        MinimumSize = new Size(860, 540);
-        StartPosition = FormStartPosition.CenterParent;
-        BackColor = Color.Black;
-        DoubleBuffered = true;
+        UI.Style(
+            this,
+            $"{device.IP} - Connected",
+            820,
+            520);
+
+        Icon = VisualAssets.ClientMonitorIcon;
+        BackColor = WindowsBlue;
+        ForeColor = Color.White;
         KeyPreview = true;
-        Icon = VisualAssets.AppIcon;
 
         SetStyle(
-            ControlStyles.AllPaintingInWmPaint
-            | ControlStyles.OptimizedDoubleBuffer
-            | ControlStyles.UserPaint
-            | ControlStyles.ResizeRedraw,
+            ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.UserPaint |
+            ControlStyles.ResizeRedraw,
             true);
+        UpdateStyles();
 
-        ConfigureLoginControls();
+        ConfigurePasswordBox();
 
+        bool laggyBuffering = glitchMode || showLoginMode;
+        animTimer.Interval = laggyBuffering ? 450 : 16;
         animTimer.Tick += (_, _) =>
         {
-            spinnerAngle = (spinnerAngle + 9f) % 360f;
-            if (phase == ScreenPhase.Buffering)
+            if (laggyBuffering)
             {
-                bufferTicks++;
-                if (bufferTicks >= 38)
-                {
-                    EnterPostBufferPhase();
-                }
+                if (lagRng.Next(5) >= 2)
+                    renderedElapsed = clock.Elapsed.TotalSeconds;
+
+                animTimer.Interval = lagRng.Next(380, 1150);
             }
-            else if (signingIn)
+            else
             {
-                signInTicks++;
-                if (signInTicks >= 28)
-                {
-                    CompleteSignIn();
-                }
+                renderedElapsed = clock.Elapsed.TotalSeconds;
             }
 
             Invalidate();
         };
 
-        clockTimer.Tick += (_, _) =>
+        delayTimer.Tick += (_, _) =>
         {
-            if (phase is ScreenPhase.Login or ScreenPhase.SimulatedDesktop)
+            delayTimer.Stop();
+            showDelayedText = true;
+            Invalidate();
+        };
+
+        powerActionTimer.Tick += (_, _) =>
+        {
+            powerActionTimer.Stop();
+            if (IsDisposed)
+                return;
+
+            if (powerActionRestart)
+                RestartWindowSession();
+            else
+                Close();
+        };
+
+        if (selfDesktopMode)
+        {
+            selfCaptureTimer = new System.Windows.Forms.Timer { Interval = glitchMode ? 450 : 120 };
+            selfCaptureTimer.Tick += (_, _) =>
+            {
+                if (phase != ScreenPhase.SelfDesktop || IsDisposed)
+                    return;
+
+                CaptureLocalScreenFrame();
+                if (glitchMode)
+                    selfCaptureTimer.Interval = lagRng.Next(360, 920);
+                Invalidate();
+            };
+        }
+
+        if (showLoginMode)
+        {
+            loginRevealTimer = new System.Windows.Forms.Timer { Interval = 20_000 };
+            loginRevealTimer.Tick += (_, _) =>
+            {
+                loginRevealTimer.Stop();
+                EnterLoginScreen();
+            };
+
+            if (autoCloseLogin)
+            {
+                loginCloseTimer = new System.Windows.Forms.Timer { Interval = 100_000 };
+                loginCloseTimer.Tick += (_, _) =>
+                {
+                    loginCloseTimer.Stop();
+                    Application.Exit();
+                };
+            }
+
+            if (selfDesktopMode || showDesktopMode)
+            {
+                welcomeDoneTimer = new System.Windows.Forms.Timer { Interval = 1800 };
+                welcomeDoneTimer.Tick += (_, _) =>
+                {
+                    welcomeDoneTimer.Stop();
+                    if (selfDesktopMode)
+                        EnterSelfDesktop();
+                    else
+                        EnterSimulatedDesktop();
+                };
+            }
+
+            loginLagTimer = new System.Windows.Forms.Timer { Interval = 550 };
+            loginLagTimer.Tick += (_, _) =>
+            {
+                if (phase == ScreenPhase.PowerAction || checkingPassword || signedIn)
+                {
+                    if (lagRng.Next(5) >= 2)
+                        renderedElapsed = clock.Elapsed.TotalSeconds;
+                    loginLagTimer.Interval = lagRng.Next(340, 960);
+                    Invalidate();
+                }
+                else
+                {
+                    loginLagTimer.Interval = lagRng.Next(700, 1600);
+                }
+            };
+
+            submitLagTimer = new System.Windows.Forms.Timer { Interval = 700 };
+            submitLagTimer.Tick += (_, _) =>
+            {
+                submitLagTimer.Stop();
+                FinishPasswordCheck();
+            };
+        }
+        else if (selfDesktopMode)
+        {
+            selfRevealTimer = new System.Windows.Forms.Timer { Interval = 2500 };
+            selfRevealTimer.Tick += (_, _) =>
+            {
+                selfRevealTimer.Stop();
+                EnterSelfDesktop();
+            };
+        }
+        else if (showDesktopMode)
+        {
+            desktopRevealTimer = new System.Windows.Forms.Timer { Interval = 2500 };
+            desktopRevealTimer.Tick += (_, _) =>
+            {
+                desktopRevealTimer.Stop();
+                EnterSimulatedDesktop();
+            };
+        }
+        else if (glitchMode)
+        {
+            glitchExitTimer = new System.Windows.Forms.Timer { Interval = 15_000 };
+            glitchExitTimer.Tick += (_, _) =>
+            {
+                glitchExitTimer.Stop();
+                animTimer.Stop();
+                delayTimer.Stop();
+                Application.Exit();
+            };
+        }
+
+        desktopClockTimer.Tick += (_, _) =>
+        {
+            if (phase == ScreenPhase.SimulatedDesktop && !IsDisposed)
                 Invalidate();
         };
 
-        selfCaptureTimer.Tick += (_, _) =>
+        if (showDesktopMode && closeDesktopAfter20s)
         {
-            if (phase == ScreenPhase.SelfDesktop && !IsDisposed)
-                CaptureSelfDesktopFrame();
-        };
+            desktopCloseTimer = new System.Windows.Forms.Timer { Interval = 20_000 };
+            desktopCloseTimer.Tick += (_, _) =>
+            {
+                desktopCloseTimer.Stop();
+                if (!IsDisposed)
+                    Close();
+            };
+        }
 
-        Load += async (_, _) =>
+        Shown += (_, _) =>
         {
             animTimer.Start();
-            clockTimer.Start();
-            await LoadWallpaperAsync();
+            delayTimer.Start();
+            loginRevealTimer?.Start();
+            selfRevealTimer?.Start();
+            desktopRevealTimer?.Start();
+            glitchExitTimer?.Start();
+
+            if (showLoginMode || showDesktopMode)
+            {
+                _ = Task.Run(async () =>
+                {
+                    string? path = await WallpaperStudio.EnsureOnlineWallpaperFileAsync(device);
+                    if (string.IsNullOrWhiteSpace(path) || IsDisposed)
+                        return;
+
+                    try
+                    {
+                        BeginInvoke(() =>
+                        {
+                            if (IsDisposed)
+                                return;
+                            resolvedOnlineWallpaperPath = path;
+                            wallpaperCache?.Dispose();
+                            wallpaperCache = null;
+                            if (phase == ScreenPhase.Login || phase == ScreenPhase.SimulatedDesktop)
+                                Invalidate();
+                        });
+                    }
+                    catch
+                    {
+                        // Ignore if window already closed
+                    }
+                });
+            }
         };
 
         Resize += (_, _) =>
         {
-            RebuildWallpaperBitmaps();
-            PositionLoginControls();
+            LayoutLoginControls();
             Invalidate();
         };
 
-        MouseDown += OnCanvasMouseDown;
-        MouseDoubleClick += OnCanvasDoubleClick;
-        KeyDown += OnCanvasKeyDown;
+        SizeChanged += (_, _) =>
+        {
+            LayoutLoginControls();
+            Invalidate();
+        };
+
+        KeyDown += (_, e) =>
+        {
+            if (phase == ScreenPhase.Sleeping)
+            {
+                WakeFromSleep();
+                e.Handled = true;
+            }
+            else if (phase == ScreenPhase.Login && e.KeyCode == Keys.Escape && flyout != ActiveFlyout.None)
+            {
+                flyout = ActiveFlyout.None;
+                RebuildFlyoutItems();
+                Invalidate();
+                e.Handled = true;
+            }
+            else if (phase == ScreenPhase.SimulatedDesktop && showDesktopErrorDialog &&
+                     (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Escape))
+            {
+                Close();
+                e.Handled = true;
+            }
+        };
+
+        MouseClick += (_, e) => HandleLoginClick(e.Location);
+        MouseMove += (_, e) => HandleLoginHover(e.Location);
 
         FormClosed += (_, _) =>
         {
             animTimer.Stop();
-            phaseTimer.Stop();
-            autoCloseTimer.Stop();
-            clockTimer.Stop();
-            selfCaptureTimer.Stop();
             animTimer.Dispose();
-            phaseTimer.Dispose();
-            autoCloseTimer.Dispose();
-            clockTimer.Dispose();
-            selfCaptureTimer.Dispose();
-            wallpaperBitmap?.Dispose();
-            blurredWallpaperBitmap?.Dispose();
-            selfScreenBitmap?.Dispose();
+            delayTimer.Stop();
+            delayTimer.Dispose();
+            powerActionTimer.Stop();
+            powerActionTimer.Dispose();
+            glitchExitTimer?.Stop();
+            glitchExitTimer?.Dispose();
+            loginRevealTimer?.Stop();
+            loginRevealTimer?.Dispose();
+            loginCloseTimer?.Stop();
+            loginCloseTimer?.Dispose();
+            loginLagTimer?.Stop();
+            loginLagTimer?.Dispose();
+            submitLagTimer?.Stop();
+            submitLagTimer?.Dispose();
+            selfRevealTimer?.Stop();
+            selfRevealTimer?.Dispose();
+            selfCaptureTimer?.Stop();
+            selfCaptureTimer?.Dispose();
+            welcomeDoneTimer?.Stop();
+            welcomeDoneTimer?.Dispose();
+            desktopRevealTimer?.Stop();
+            desktopRevealTimer?.Dispose();
+            desktopCloseTimer?.Stop();
+            desktopCloseTimer?.Dispose();
+            desktopClockTimer.Stop();
+            desktopClockTimer.Dispose();
+            wallpaperCache?.Dispose();
+            selfFrame?.Dispose();
         };
     }
 
-    private void ConfigureLoginControls()
+    private void ConfigurePasswordBox()
     {
-        passwordBox.BorderStyle = BorderStyle.FixedSingle;
-        passwordBox.Font = new Font("Segoe UI", 10.5f);
-        passwordBox.UseSystemPasswordChar = true;
-        passwordBox.BackColor = Color.FromArgb(245, 245, 245);
-        passwordBox.ForeColor = Color.FromArgb(20, 20, 20);
         passwordBox.Visible = false;
+        passwordBox.BorderStyle = BorderStyle.None;
+        passwordBox.UseSystemPasswordChar = true;
+        passwordBox.PlaceholderText = "Password";
+        passwordBox.MaxLength = 128;
+
+        if (winVersion == "Windows 11")
+        {
+            passwordBox.BackColor = Color.FromArgb(32, 37, 46);
+            passwordBox.ForeColor = Color.White;
+            passwordBox.Font = new Font("Segoe UI", 10.5F);
+        }
+        else if (winVersion == "Windows 7")
+        {
+            passwordBox.BackColor = Color.White;
+            passwordBox.ForeColor = Color.Black;
+            passwordBox.Font = new Font("Segoe UI", 9.5F);
+        }
+        else
+        {
+            passwordBox.BackColor = Color.White;
+            passwordBox.ForeColor = Color.FromArgb(30, 30, 30);
+            passwordBox.Font = new Font("Segoe UI", 11F);
+        }
+
         passwordBox.KeyDown += (_, e) =>
         {
             if (e.KeyCode == Keys.Enter)
             {
                 e.SuppressKeyPress = true;
-                AttemptLogin();
+                BeginPasswordCheck();
             }
         };
 
-        eyeBtn.FlatStyle = FlatStyle.Flat;
-        eyeBtn.FlatAppearance.BorderSize = 0;
-        eyeBtn.BackColor = Color.FromArgb(232, 232, 232);
-        eyeBtn.ForeColor = Color.FromArgb(40, 40, 40);
-        eyeBtn.Font = new Font("Segoe UI", 9f);
-        eyeBtn.Text = "o";
-        eyeBtn.TabStop = false;
-        eyeBtn.Visible = false;
-        eyeBtn.Click += (_, _) =>
+        passwordBox.TextChanged += (_, _) =>
         {
-            revealPassword = !revealPassword;
-            passwordBox.UseSystemPasswordChar = !revealPassword;
-            passwordBox.Focus();
+            if (!string.IsNullOrEmpty(loginFeedback))
+            {
+                loginFeedback = "";
+                Invalidate();
+            }
         };
 
-        submitBtn.FlatStyle = FlatStyle.Flat;
-        submitBtn.FlatAppearance.BorderSize = 0;
-        submitBtn.BackColor = WindowsBlue;
-        submitBtn.ForeColor = Color.White;
-        submitBtn.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
-        submitBtn.Text = "->";
-        submitBtn.Visible = false;
-        submitBtn.Click += (_, _) => AttemptLogin();
-
         Controls.Add(passwordBox);
-        Controls.Add(eyeBtn);
-        Controls.Add(submitBtn);
     }
 
-    private async Task LoadWallpaperAsync()
+    private void EnterLoginScreen()
     {
-        try
-        {
-            resolvedWallpaperPath = await WallpaperStudio.EnsureOnlineWallpaperFileAsync(device);
-        }
-        catch
-        {
-            resolvedWallpaperPath = null;
-        }
+        if (IsDisposed || !IsHandleCreated)
+            return;
 
-        if (!IsDisposed)
+        animTimer.Stop();
+        delayTimer.Stop();
+        phase = ScreenPhase.Login;
+        flyout = ActiveFlyout.None;
+        EnsureWallpaper();
+        LayoutLoginControls();
+        passwordBox.Text = "";
+        passwordBox.Visible = true;
+        passwordBox.Enabled = true;
+        passwordBox.Focus();
+        loginLagTimer?.Start();
+        loginCloseTimer?.Stop();
+        loginCloseTimer?.Start();
+        Invalidate();
+    }
+
+    private void RestartWindowSession()
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+
+        phase = ScreenPhase.Buffering;
+        flyout = ActiveFlyout.None;
+        checkingPassword = false;
+        signedIn = false;
+        showDelayedText = false;
+        loginFeedback = "";
+        passwordBox.Visible = false;
+        passwordBox.Clear();
+        hoveredButton = -1;
+        hoveredFlyoutIndex = -1;
+        RebuildFlyoutItems();
+
+        loginCloseTimer?.Stop();
+        loginLagTimer?.Stop();
+        submitLagTimer?.Stop();
+        delayTimer.Stop();
+        delayTimer.Start();
+        animTimer.Start();
+        loginRevealTimer?.Stop();
+        loginRevealTimer?.Start();
+        Invalidate();
+    }
+
+    private void StartPowerTransition(string text, bool isRestart)
+    {
+        flyout = ActiveFlyout.None;
+        RebuildFlyoutItems();
+        powerActionText = text;
+        powerActionRestart = isRestart;
+        phase = ScreenPhase.PowerAction;
+        passwordBox.Visible = false;
+        Cursor = Cursors.Default;
+        loginLagTimer?.Start();
+        powerActionTimer.Stop();
+        powerActionTimer.Start();
+        Invalidate();
+    }
+
+    private void EnterSleepMode()
+    {
+        flyout = ActiveFlyout.None;
+        RebuildFlyoutItems();
+        phase = ScreenPhase.Sleeping;
+        passwordBox.Visible = false;
+        Cursor = Cursors.Default;
+        Invalidate();
+    }
+
+    private void WakeFromSleep()
+    {
+        if (phase != ScreenPhase.Sleeping)
+            return;
+
+        phase = ScreenPhase.Login;
+        LayoutLoginControls();
+        if (!signedIn)
         {
-            RebuildWallpaperBitmaps();
+            passwordBox.Visible = true;
+            passwordBox.Enabled = true;
+            passwordBox.Focus();
+        }
+        Invalidate();
+    }
+
+    private void BeginPasswordCheck()
+    {
+        if (phase != ScreenPhase.Login || checkingPassword || signedIn)
+            return;
+
+        flyout = ActiveFlyout.None;
+        RebuildFlyoutItems();
+        checkingPassword = true;
+        loginFeedback = "";
+        passwordBox.Enabled = false;
+        Invalidate();
+
+        if (submitLagTimer is not null)
+        {
+            submitLagTimer.Interval = lagRng.Next(650, 1350);
+            submitLagTimer.Start();
+        }
+    }
+
+    private void FinishPasswordCheck()
+    {
+        if (IsDisposed)
+            return;
+
+        checkingPassword = false;
+
+        if (passwordBox.Text == expectedPassword)
+        {
+            signedIn = true;
+            passwordBox.Visible = false;
+            loginFeedback = "Welcome";
+            welcomeDoneTimer?.Start();
+            Invalidate();
+        }
+        else
+        {
+            loginFeedback = "Incorrect password";
+            passwordBox.Enabled = true;
+            passwordBox.Clear();
+            passwordBox.Focus();
             Invalidate();
         }
     }
 
-    private void RebuildWallpaperBitmaps()
+    private void EnterSelfDesktop()
     {
-        int w = Math.Max(320, ClientSize.Width);
-        int h = Math.Max(200, ClientSize.Height);
-
-        wallpaperBitmap?.Dispose();
-        blurredWallpaperBitmap?.Dispose();
-
-        wallpaperBitmap = WallpaperStudio.CreateForDevice(device, w, h, resolvedWallpaperPath);
-        blurredWallpaperBitmap = CreateBlurredOverlay(wallpaperBitmap);
-    }
-
-    private static Bitmap CreateBlurredOverlay(Bitmap source)
-    {
-        int smallW = Math.Max(64, source.Width / 12);
-        int smallH = Math.Max(36, source.Height / 12);
-
-        using var small = new Bitmap(smallW, smallH);
-        using (var gSmall = Graphics.FromImage(small))
-        {
-            gSmall.InterpolationMode = InterpolationMode.HighQualityBilinear;
-            gSmall.DrawImage(source, 0, 0, smallW, smallH);
-        }
-
-        var result = new Bitmap(source.Width, source.Height);
-        using var g = Graphics.FromImage(result);
-        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-        g.DrawImage(small, 0, 0, source.Width, source.Height);
-        using var dim = new SolidBrush(Color.FromArgb(72, 8, 12, 20));
-        g.FillRectangle(dim, 0, 0, source.Width, source.Height);
-        return result;
-    }
-
-    private void EnterPostBufferPhase()
-    {
-        if (device.SelfDesktop)
-        {
-            phase = ScreenPhase.SelfDesktop;
-            SetLoginControlsVisible(false);
-            CaptureSelfDesktopFrame();
-            selfCaptureTimer.Start();
-            ScheduleDesktopAutoCloseIfNeeded();
+        if (IsDisposed || !IsHandleCreated)
             return;
-        }
 
-        if (device.ShowLoginScreen)
-        {
-            phase = ScreenPhase.Login;
-            PositionLoginControls();
-            SetLoginControlsVisible(true);
-            passwordBox.Focus();
-
-            if (device.AutoCloseLogin)
-            {
-                autoCloseTimer.Stop();
-                autoCloseTimer.Interval = 18000;
-                autoCloseTimer.Tick += (_, _) =>
-                {
-                    autoCloseTimer.Stop();
-                    if (!IsDisposed)
-                        Close();
-                };
-                autoCloseTimer.Start();
-            }
-            return;
-        }
-
-        if (device.ShowDesktop)
-        {
-            EnterSimulatedDesktop();
-            return;
-        }
-
-        EnterSimulatedDesktop();
+        animTimer.Stop();
+        delayTimer.Stop();
+        loginLagTimer?.Stop();
+        phase = ScreenPhase.SelfDesktop;
+        passwordBox.Visible = false;
+        flyout = ActiveFlyout.None;
+        CaptureLocalScreenFrame();
+        selfCaptureTimer?.Start();
+        Invalidate();
     }
 
     private void EnterSimulatedDesktop()
     {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+
+        animTimer.Stop();
+        delayTimer.Stop();
+        loginLagTimer?.Stop();
+        loginCloseTimer?.Stop();
+        desktopRevealTimer?.Stop();
         phase = ScreenPhase.SimulatedDesktop;
+        passwordBox.Visible = false;
         flyout = ActiveFlyout.None;
-        startMenuOpen = false;
-        SetLoginControlsVisible(false);
-        ScheduleDesktopAutoCloseIfNeeded();
+        showDesktopErrorDialog = false;
+        hoverDialogOk = false;
+        hoverDialogClose = false;
+        desktopEntries = DummyFileEngine.BuildEntries(device);
+        desktopLayoutSize = Size.Empty;
+        hoveredDesktopIcon = -1;
+        EnsureWallpaper();
+        desktopClockTimer.Start();
+        desktopCloseTimer?.Stop();
+        desktopCloseTimer?.Start();
         Invalidate();
     }
 
-    private void ScheduleDesktopAutoCloseIfNeeded()
-    {
-        if (!device.CloseDesktopAfter20s)
-            return;
-
-        autoCloseTimer.Stop();
-        autoCloseTimer.Interval = 20000;
-        autoCloseTimer.Tick += (_, _) =>
-        {
-            autoCloseTimer.Stop();
-            if (!IsDisposed)
-                Close();
-        };
-        autoCloseTimer.Start();
-    }
-
-    private void SetLoginControlsVisible(bool visible)
-    {
-        passwordBox.Visible = visible;
-        eyeBtn.Visible = visible;
-        submitBtn.Visible = visible;
-    }
-
-    private void PositionLoginControls()
-    {
-        int cx = ClientSize.Width / 2;
-        int cy = ClientSize.Height / 2;
-
-        int boxW = 240;
-        int boxH = 30;
-        int top = windowsVersion == "Windows 7" ? cy + 36 : cy + 44;
-
-        passwordBox.SetBounds(cx - boxW / 2 - 18, top, boxW - 28, boxH);
-        eyeBtn.SetBounds(passwordBox.Right, top, 28, boxH);
-        submitBtn.SetBounds(eyeBtn.Right + 4, top, 34, boxH);
-    }
-
-    private void AttemptLogin()
-    {
-        if (signingIn || phase != ScreenPhase.Login)
-            return;
-
-        string entered = passwordBox.Text ?? "";
-        if (!string.Equals(entered, expectedPassword, StringComparison.Ordinal))
-        {
-            showingError = true;
-            errorMessage = "The password is incorrect. Try again.";
-            passwordBox.Clear();
-            passwordBox.Focus();
-            Invalidate();
-            return;
-        }
-
-        showingError = false;
-        errorMessage = "";
-        signingIn = true;
-        signInTicks = 0;
-        SetLoginControlsVisible(false);
-        Invalidate();
-    }
-
-    private void CompleteSignIn()
-    {
-        signingIn = false;
-        if (device.ShowDesktop)
-        {
-            EnterSimulatedDesktop();
-            return;
-        }
-
-        EnterSimulatedDesktop();
-    }
-
-    private void CaptureSelfDesktopFrame()
+    private void CaptureLocalScreenFrame()
     {
         try
         {
-            Rectangle bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1280, 720);
-            var bmp = new Bitmap(bounds.Width, bounds.Height);
+            var screen = Screen.PrimaryScreen;
+            if (screen is null)
+                return;
+
+            Rectangle bounds = screen.Bounds;
+            if (bounds.Width <= 0 || bounds.Height <= 0)
+                return;
+
+            var bmp = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppArgb);
             using (var g = Graphics.FromImage(bmp))
             {
-                g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
+                g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size, CopyPixelOperation.SourceCopy);
             }
 
-            selfScreenBitmap?.Dispose();
-            selfScreenBitmap = bmp;
-            Invalidate();
+            var old = selfFrame;
+            selfFrame = bmp;
+            old?.Dispose();
         }
         catch
         {
+            // Ignore transient capture errors
         }
     }
 
-    private void OnCanvasKeyDown(object? sender, KeyEventArgs e)
+    private void HandleLoginClick(Point pt)
     {
-        if (e.KeyCode == Keys.Escape)
+        if (phase == ScreenPhase.SimulatedDesktop)
         {
-            if (showDesktopErrorDialog)
+            if (!showDesktopErrorDialog)
             {
-                showDesktopErrorDialog = false;
+                showDesktopErrorDialog = true;
+                hoverDialogOk = false;
+                hoverDialogClose = false;
                 Invalidate();
                 return;
             }
 
-            if (flyout != ActiveFlyout.None || startMenuOpen)
-            {
-                flyout = ActiveFlyout.None;
-                startMenuOpen = false;
-                Invalidate();
-                return;
-            }
-        }
-
-        if (phase == ScreenPhase.Sleeping)
-        {
-            phase = ScreenPhase.Login;
-            SetLoginControlsVisible(true);
-            PositionLoginControls();
-            passwordBox.Focus();
-            Invalidate();
-        }
-    }
-
-    private void OnCanvasMouseDown(object? sender, MouseEventArgs e)
-    {
-        if (phase == ScreenPhase.Sleeping)
-        {
-            phase = ScreenPhase.Login;
-            SetLoginControlsVisible(true);
-            PositionLoginControls();
-            passwordBox.Focus();
-            Invalidate();
+            if (desktopDialogOkRect.Contains(pt) || desktopDialogCloseRect.Contains(pt))
+                Close();
             return;
         }
 
-        if (phase == ScreenPhase.Login)
+        if (phase == ScreenPhase.SelfDesktop)
         {
-            if (flyout != ActiveFlyout.None && flyoutRect.Contains(e.Location))
+            if (selfDisconnectRect.Contains(pt))
+                Close();
+            return;
+        }
+
+        if (phase == ScreenPhase.Sleeping)
+        {
+            WakeFromSleep();
+            return;
+        }
+
+        if (phase != ScreenPhase.Login)
+            return;
+
+        // Check active flyout item click first
+        if (flyout != ActiveFlyout.None)
+        {
+            for (int i = 0; i < flyoutItems.Count; i++)
             {
-                foreach (var item in flyoutItems)
+                if (flyoutItems[i].Bounds.Contains(pt))
                 {
-                    if (item.Rect.Contains(e.Location))
-                    {
-                        item.Click();
-                        Invalidate();
-                        return;
-                    }
+                    flyoutItems[i].OnClick();
+                    return;
                 }
-                return;
             }
+        }
 
-            if (networkBtnRect.Contains(e.Location))
-            {
-                flyout = flyout == ActiveFlyout.Network ? ActiveFlyout.None : ActiveFlyout.Network;
-                Invalidate();
-                return;
-            }
+        if (!checkingPassword && !signedIn && submitRect.Contains(pt))
+        {
+            BeginPasswordCheck();
+            return;
+        }
 
-            if (easeBtnRect.Contains(e.Location))
-            {
-                flyout = flyout == ActiveFlyout.EaseOfAccess ? ActiveFlyout.None : ActiveFlyout.EaseOfAccess;
-                Invalidate();
-                return;
-            }
-
-            if (powerBtnRect.Contains(e.Location))
-            {
-                flyout = flyout == ActiveFlyout.Power ? ActiveFlyout.None : ActiveFlyout.Power;
-                Invalidate();
-                return;
-            }
-
-            flyout = ActiveFlyout.None;
+        if (!netBtnRect.IsEmpty && netBtnRect.Contains(pt))
+        {
+            flyout = flyout == ActiveFlyout.Network ? ActiveFlyout.None : ActiveFlyout.Network;
+            RebuildFlyoutItems();
             Invalidate();
             return;
         }
 
+        if (!easeBtnRect.IsEmpty && easeBtnRect.Contains(pt))
+        {
+            flyout = flyout == ActiveFlyout.EaseOfAccess ? ActiveFlyout.None : ActiveFlyout.EaseOfAccess;
+            RebuildFlyoutItems();
+            Invalidate();
+            return;
+        }
+
+        if (!powerBtnRect.IsEmpty && powerBtnRect.Contains(pt))
+        {
+            flyout = flyout == ActiveFlyout.Power ? ActiveFlyout.None : ActiveFlyout.Power;
+            RebuildFlyoutItems();
+            Invalidate();
+            return;
+        }
+
+        if (flyout != ActiveFlyout.None && !flyoutRect.Contains(pt))
+        {
+            flyout = ActiveFlyout.None;
+            RebuildFlyoutItems();
+            Invalidate();
+        }
+    }
+
+    private void HandleLoginHover(Point pt)
+    {
         if (phase == ScreenPhase.SimulatedDesktop)
         {
             if (showDesktopErrorDialog)
             {
-                if (desktopErrorOkRect.Contains(e.Location) || desktopErrorCloseRect.Contains(e.Location))
+                bool hovOk = desktopDialogOkRect.Contains(pt);
+                bool hovX = desktopDialogCloseRect.Contains(pt);
+                Cursor = (hovOk || hovX) ? Cursors.Hand : Cursors.Default;
+                if (hovOk != hoverDialogOk || hovX != hoverDialogClose)
                 {
-                    showDesktopErrorDialog = false;
+                    hoverDialogOk = hovOk;
+                    hoverDialogClose = hovX;
                     Invalidate();
                 }
-                return;
             }
-
-            if (startBtnRect.Contains(e.Location))
+            else
             {
-                startMenuOpen = !startMenuOpen;
-                Invalidate();
-                return;
-            }
-
-            if (startMenuOpen && !startMenuRect.Contains(e.Location))
-            {
-                startMenuOpen = false;
-            }
-
-            selectedDesktopItem = null;
-            foreach (var kv in desktopIconRects)
-            {
-                if (kv.Value.Contains(e.Location))
+                int prev = hoveredDesktopIcon;
+                hoveredDesktopIcon = -1;
+                for (int i = 0; i < desktopLayout.Count; i++)
                 {
-                    selectedDesktopItem = kv.Key;
+                    if (desktopLayout[i].CellRect.Contains(pt))
+                    {
+                        hoveredDesktopIcon = i;
+                        break;
+                    }
+                }
+                Cursor = Cursors.Default;
+                if (prev != hoveredDesktopIcon)
+                    Invalidate();
+            }
+            return;
+        }
+
+        if (phase == ScreenPhase.SelfDesktop)
+        {
+            bool hov = selfDisconnectRect.Contains(pt);
+            Cursor = hov ? Cursors.Hand : Cursors.Default;
+            if (hov != hoverSelfDisconnect)
+            {
+                hoverSelfDisconnect = hov;
+                Invalidate();
+            }
+            return;
+        }
+
+        if (phase != ScreenPhase.Login)
+        {
+            Cursor = phase == ScreenPhase.Sleeping ? Cursors.Hand : Cursors.Default;
+            return;
+        }
+
+        int prevBtn = hoveredButton;
+        int prevFly = hoveredFlyoutIndex;
+
+        hoveredButton = -1;
+        hoveredFlyoutIndex = -1;
+
+        if (flyout != ActiveFlyout.None)
+        {
+            for (int i = 0; i < flyoutItems.Count; i++)
+            {
+                if (flyoutItems[i].Bounds.Contains(pt))
+                {
+                    hoveredFlyoutIndex = i;
                     break;
                 }
             }
-
-            Invalidate();
         }
+
+        if (hoveredFlyoutIndex == -1)
+        {
+            if (!checkingPassword && !signedIn && submitRect.Contains(pt))
+                hoveredButton = 0;
+            else if (!netBtnRect.IsEmpty && netBtnRect.Contains(pt))
+                hoveredButton = 1;
+            else if (!easeBtnRect.IsEmpty && easeBtnRect.Contains(pt))
+                hoveredButton = 2;
+            else if (!powerBtnRect.IsEmpty && powerBtnRect.Contains(pt))
+                hoveredButton = 3;
+        }
+
+        Cursor = (hoveredButton != -1 || hoveredFlyoutIndex != -1) ? Cursors.Hand : Cursors.Default;
+
+        if (prevBtn != hoveredButton || prevFly != hoveredFlyoutIndex)
+            Invalidate();
     }
 
-    private void OnCanvasDoubleClick(object? sender, MouseEventArgs e)
+    private void EnsureWallpaper()
     {
-        if (phase != ScreenPhase.SimulatedDesktop || showDesktopErrorDialog)
+        int w = Math.Max(640, ClientSize.Width);
+        int h = Math.Max(400, ClientSize.Height);
+        if (wallpaperCache is not null && wallpaperSize.Width == w && wallpaperSize.Height == h)
             return;
 
-        foreach (var kv in desktopIconRects)
+        wallpaperCache?.Dispose();
+        wallpaperCache = WallpaperStudio.CreateForDevice(device, w, h, resolvedOnlineWallpaperPath);
+        wallpaperSize = new Size(w, h);
+    }
+
+    private void LayoutLoginControls()
+    {
+        if (phase != ScreenPhase.Login)
+            return;
+
+        int w = ClientSize.Width;
+        int h = ClientSize.Height;
+
+        if (winVersion == "Windows 7")
         {
-            if (kv.Value.Contains(e.Location))
-            {
-                showDesktopErrorDialog = true;
-                Invalidate();
-                return;
-            }
+            int boxW = 216;
+            int boxH = 26;
+            int totalW = boxW + 6 + 26;
+            int x = (w - totalW) / 2;
+            int y = (int)(h * 0.56f);
+
+            passwordBox.SetBounds(x + 6, y + 4, boxW - 12, boxH - 8);
+            submitRect = new Rectangle(x + boxW + 6, y, 26, boxH);
+            netBtnRect = Rectangle.Empty;
+            easeBtnRect = new Rectangle(22, h - 46, 30, 26);
+            powerBtnRect = new Rectangle(w - 72, h - 46, 50, 26);
         }
+        else if (winVersion == "Windows 11")
+        {
+            int boxW = 286;
+            int boxH = 36;
+            int x = (w - boxW) / 2;
+            int y = (int)(h * 0.58f);
+
+            passwordBox.SetBounds(x + 12, y + 7, boxW - 48, boxH - 14);
+            submitRect = new Rectangle(x + boxW - 34, y + 2, 32, boxH - 4);
+            netBtnRect = new Rectangle(w - 122, h - 50, 32, 32);
+            easeBtnRect = new Rectangle(w - 86, h - 50, 32, 32);
+            powerBtnRect = new Rectangle(w - 50, h - 50, 32, 32);
+        }
+        else
+        {
+            int boxW = 248;
+            int boxH = 34;
+            int totalW = boxW + 34;
+            int x = (w - totalW) / 2;
+            int y = (int)(h * 0.59f);
+
+            passwordBox.SetBounds(x + 8, y + 6, boxW - 16, boxH - 12);
+            submitRect = new Rectangle(x + boxW, y, 34, boxH);
+            netBtnRect = new Rectangle(w - 122, h - 50, 32, 32);
+            easeBtnRect = new Rectangle(w - 86, h - 50, 32, 32);
+            powerBtnRect = new Rectangle(w - 50, h - 50, 32, 32);
+        }
+
+        RebuildFlyoutItems();
+    }
+
+    private void RebuildFlyoutItems()
+    {
+        flyoutItems.Clear();
+        flyoutRect = Rectangle.Empty;
+        hoveredFlyoutIndex = -1;
+
+        if (flyout == ActiveFlyout.None || phase != ScreenPhase.Login)
+            return;
+
+        int w = ClientSize.Width;
+
+        if (flyout == ActiveFlyout.Power)
+        {
+            int fw = 164;
+            int itemH = 36;
+            int fh = itemH * 3 + 12;
+            int fx = Math.Clamp(powerBtnRect.Right - fw, 12, w - fw - 12);
+            int fy = powerBtnRect.Top - fh - 8;
+            flyoutRect = new Rectangle(fx, fy, fw, fh);
+
+            flyoutItems.Add((new Rectangle(fx + 6, fy + 6, fw - 12, itemH), "sleep", "Sleep", null, EnterSleepMode));
+            flyoutItems.Add((new Rectangle(fx + 6, fy + 6 + itemH, fw - 12, itemH), "shutdown", "Shut down", null, () => StartPowerTransition("Shutting down", false)));
+            flyoutItems.Add((new Rectangle(fx + 6, fy + 6 + itemH * 2, fw - 12, itemH), "restart", "Restart", null, () => StartPowerTransition("Restarting", true)));
+        }
+        else if (flyout == ActiveFlyout.EaseOfAccess)
+        {
+            int fw = 232;
+            int itemH = 38;
+            int fh = itemH * 2 + 12;
+            int fx = winVersion == "Windows 7"
+                ? easeBtnRect.Left
+                : Math.Clamp(easeBtnRect.Right - fw, 12, w - fw - 12);
+            int fy = easeBtnRect.Top - fh - 8;
+            flyoutRect = new Rectangle(fx, fy, fw, fh);
+
+            flyoutItems.Add((
+                new Rectangle(fx + 6, fy + 6, fw - 12, itemH),
+                "contrast",
+                "High contrast",
+                highContrast,
+                () => { highContrast = !highContrast; RebuildFlyoutItems(); Invalidate(); }));
+
+            flyoutItems.Add((
+                new Rectangle(fx + 6, fy + 6 + itemH, fw - 12, itemH),
+                "largetext",
+                "Large text",
+                largeText,
+                () => { largeText = !largeText; RebuildFlyoutItems(); Invalidate(); }));
+        }
+        else if (flyout == ActiveFlyout.Network)
+        {
+            int fw = 252;
+            int fh = 110;
+            int fx = Math.Clamp(netBtnRect.Right - fw, 12, w - fw - 12);
+            int fy = netBtnRect.Top - fh - 8;
+            flyoutRect = new Rectangle(fx, fy, fw, fh);
+
+            flyoutItems.Add((
+                new Rectangle(fx + 6, fy + fh - 42, fw - 12, 36),
+                "airplane",
+                "Airplane mode",
+                airplaneMode,
+                () => { airplaneMode = !airplaneMode; RebuildFlyoutItems(); Invalidate(); }));
+        }
+    }
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        // Handled completely inside OnPaint to eliminate any flicker or box artifacts on resize/maximize
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        base.OnPaint(e);
-        Graphics g = e.Graphics;
+        var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
         switch (phase)
         {
             case ScreenPhase.Buffering:
-                DrawBufferingScreen(g);
+                PaintBufferingScreen(g, "Connecting.. Please wait", showDelayedText);
                 break;
 
-            case ScreenPhase.Login:
-                DrawLoginScreen(g);
+            case ScreenPhase.PowerAction:
+                PaintBufferingScreen(g, powerActionText, false);
                 break;
 
             case ScreenPhase.Sleeping:
                 g.Clear(Color.Black);
-                using (var f = new Font("Segoe UI", 10f))
-                using (var b = new SolidBrush(Color.FromArgb(120, 220, 220, 220)))
-                    g.DrawString("Click or press any key to wake display", f, b, 24, ClientSize.Height - 38);
-                break;
-
-            case ScreenPhase.PowerAction:
-                DrawPowerActionScreen(g);
+                using (var f = new Font("Segoe UI", 10F))
+                using (var br = new SolidBrush(Color.FromArgb(90, 255, 255, 255)))
+                {
+                    const string hint = "Display asleep — click or press any key to wake";
+                    SizeF s = g.MeasureString(hint, f);
+                    g.DrawString(hint, f, br, (ClientSize.Width - s.Width) / 2f, ClientSize.Height - 42);
+                }
                 break;
 
             case ScreenPhase.SelfDesktop:
-                DrawSelfDesktop(g);
+                PaintSelfDesktop(g);
                 break;
 
             case ScreenPhase.SimulatedDesktop:
-                DrawSimulatedDesktop(g);
+                PaintSimulatedDesktop(g);
+                break;
+
+            default:
+                PaintLoginScreen(g);
                 break;
         }
     }
 
-    private void DrawBufferingScreen(Graphics g)
+    private void RebuildDesktopLayout(int w, int h, int taskbarH)
     {
-        g.Clear(Color.FromArgb(12, 14, 18));
-        int cx = ClientSize.Width / 2;
-        int cy = ClientSize.Height / 2;
+        if (desktopLayoutSize.Width == w && desktopLayoutSize.Height == h && desktopLayout.Count > 0)
+            return;
 
-        DrawSpinner(g, cx, cy - 18, 22, Color.FromArgb(220, 232, 248));
+        desktopLayout.Clear();
+        desktopLayoutSize = new Size(w, h);
 
-        using var titleFont = new Font("Segoe UI", 11.5f);
-        using var subFont = new Font("Segoe UI", 9f);
-        using var titleBrush = new SolidBrush(Color.FromArgb(230, 236, 245));
-        using var subBrush = new SolidBrush(Color.FromArgb(150, 165, 182));
+        int usableH = Math.Max(90, h - taskbarH);
+        const int cellW = 78;
+        const int cellH = 88;
+        const int padX = 10;
+        const int padY = 10;
 
-        DrawCenteredText(g, $"Connecting to {device.UserPC}...", titleFont, titleBrush, cx, cy + 28);
-        DrawCenteredText(g, $"{device.IP}  •  {windowsVersion}", subFont, subBrush, cx, cy + 52);
-    }
+        int cols = Math.Max(1, (w - padX * 2) / cellW);
+        int rows = Math.Max(1, (usableH - padY * 2) / cellH);
 
-    private void DrawPowerActionScreen(Graphics g)
-    {
-        g.Clear(windowsVersion == "Windows 7" ? Color.FromArgb(14, 62, 128) : Color.FromArgb(0, 90, 158));
-        int cx = ClientSize.Width / 2;
-        int cy = ClientSize.Height / 2;
-        DrawSpinner(g, cx, cy - 16, 20, Color.White);
-        using var f = new Font("Segoe UI", 14f);
-        DrawCenteredText(g, powerActionText, f, Brushes.White, cx, cy + 28);
-    }
-
-    private void DrawSelfDesktop(Graphics g)
-    {
-        g.Clear(Color.Black);
-        if (selfScreenBitmap is not null)
+        // Always keep icons cleanly aligned on the LEFT side (column 0, then column 1, etc.)
+        // with crisp native 32x32 icon rendering (zero blurry upscaling)
+        int index = 0;
+        void AddNextLeft(string label, Bitmap? realIcon, string fallbackKey)
         {
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.DrawImage(selfScreenBitmap, new Rectangle(0, 0, ClientSize.Width, ClientSize.Height));
-        }
-    }
-
-    private void DrawLoginScreen(Graphics g)
-    {
-        if (highContrastMode)
-        {
-            g.Clear(Color.Black);
-        }
-        else if (blurredWallpaperBitmap is not null)
-        {
-            g.DrawImage(blurredWallpaperBitmap, 0, 0, ClientSize.Width, ClientSize.Height);
-        }
-        else
-        {
-            g.Clear(Color.FromArgb(16, 36, 68));
-        }
-
-        int cx = ClientSize.Width / 2;
-        int cy = ClientSize.Height / 2;
-
-        // Avatar circle
-        int avatarSize = windowsVersion == "Windows 7" ? 96 : 112;
-        var avatarRect = new Rectangle(cx - avatarSize / 2, cy - avatarSize - 26, avatarSize, avatarSize);
-
-        if (windowsVersion == "Windows 7")
-        {
-            using var frameBrush = new SolidBrush(Color.FromArgb(140, 210, 232, 255));
-            using var framePen = new Pen(Color.FromArgb(200, 255, 255, 255), 2f);
-            g.FillRectangle(frameBrush, avatarRect.X - 6, avatarRect.Y - 6, avatarRect.Width + 12, avatarRect.Height + 12);
-            g.DrawRectangle(framePen, avatarRect.X - 6, avatarRect.Y - 6, avatarRect.Width + 12, avatarRect.Height + 12);
-            using var innerBrush = new LinearGradientBrush(avatarRect, Color.FromArgb(72, 132, 198), Color.FromArgb(30, 74, 128), 90f);
-            g.FillRectangle(innerBrush, avatarRect);
-            DrawAvatarSilhouette(g, avatarRect);
-        }
-        else
-        {
-            using var circleBrush = new SolidBrush(Color.FromArgb(165, 255, 255, 255));
-            g.FillEllipse(circleBrush, avatarRect);
-            using var inner = new SolidBrush(Color.FromArgb(190, 96, 114, 136));
-            var innerRect = Rectangle.Inflate(avatarRect, -3, -3);
-            g.FillEllipse(inner, innerRect);
-            DrawAvatarSilhouette(g, innerRect);
-        }
-
-        // User display name
-        using var nameFont = new Font("Segoe UI", windowsVersion == "Windows 11" ? 20f : 18.5f, FontStyle.Regular);
-        DrawCenteredText(g, displayName, nameFont, Brushes.White, cx, cy - 10);
-
-        if (signingIn)
-        {
-            DrawSpinner(g, cx, cy + 56, 15, Color.White);
-            using var welcomeFont = new Font("Segoe UI", 12f);
-            DrawCenteredText(g, "Welcome", welcomeFont, Brushes.White, cx, cy + 86);
-        }
-        else if (showingError)
-        {
-            using var errFont = new Font("Segoe UI", 9.5f);
-            using var errBrush = new SolidBrush(Color.FromArgb(255, 224, 224));
-            DrawCenteredText(g, errorMessage, errFont, errBrush, cx, cy + 88);
-        }
-        else
-        {
-            using var hintFont = new Font("Segoe UI", 9f);
-            using var hintBrush = new SolidBrush(Color.FromArgb(205, 235, 242, 250));
-            DrawCenteredText(g, "Sign-in options", hintFont, hintBrush, cx, cy + 90);
-        }
-
-        // Local time top-left
-        DateTime localNow = CountryTime.GetLocalTime(device.Country);
-        using var timeFont = new Font("Segoe UI Light", 26f);
-        using var dateFont = new Font("Segoe UI", 10.5f);
-        g.DrawString(localNow.ToString("HH:mm"), timeFont, Brushes.White, 28, 22);
-        g.DrawString(localNow.ToString("dddd, MMMM d"), dateFont, Brushes.White, 30, 68);
-
-        // Bottom-right system buttons (Network, Ease of Access, Power)
-        int btnSize = 36;
-        int bottomY = ClientSize.Height - 54;
-        powerBtnRect = new Rectangle(ClientSize.Width - 56, bottomY, btnSize, btnSize);
-        easeBtnRect = new Rectangle(powerBtnRect.X - 44, bottomY, btnSize, btnSize);
-        networkBtnRect = new Rectangle(easeBtnRect.X - 44, bottomY, btnSize, btnSize);
-
-        DrawLoginUtilityButton(g, networkBtnRect, "\uE701", "NET", flyout == ActiveFlyout.Network);
-        DrawLoginUtilityButton(g, easeBtnRect, "\uE776", "ACC", flyout == ActiveFlyout.EaseOfAccess);
-        DrawLoginUtilityButton(g, powerBtnRect, "\uE7E8", "PWR", flyout == ActiveFlyout.Power);
-
-        if (flyout != ActiveFlyout.None)
-            DrawLoginFlyout(g);
-    }
-
-    private void DrawLoginUtilityButton(Graphics g, Rectangle rect, string mdlGlyph, string fallback, bool active)
-    {
-        if (active)
-        {
-            using var bg = new SolidBrush(Color.FromArgb(120, 255, 255, 255));
-            g.FillRectangle(bg, rect);
-        }
-
-        if (!TryDrawNativeIcon(g, mdlGlyph, rect, Color.White, 14f))
-        {
-            using var f = new Font("Segoe UI", 7.5f, FontStyle.Bold);
-            DrawCenteredText(g, fallback, f, Brushes.White, rect.X + rect.Width / 2, rect.Y + rect.Height / 2 - 6);
-        }
-    }
-
-    private void DrawLoginFlyout(Graphics g)
-    {
-        flyoutItems.Clear();
-        int w = 220;
-        int itemH = 34;
-
-        var entries = new List<(string Label, Action Click)>();
-        if (flyout == ActiveFlyout.Network)
-        {
-            entries.Add(($"Ethernet ({device.IP}) - Connected", () => { flyout = ActiveFlyout.None; }));
-            entries.Add(("Airplane mode: Off", () => { flyout = ActiveFlyout.None; }));
-        }
-        else if (flyout == ActiveFlyout.EaseOfAccess)
-        {
-            entries.Add(($"High Contrast: {(highContrastMode ? "On" : "Off")}", () => { highContrastMode = !highContrastMode; }));
-            entries.Add(($"Magnifier: {(magnifierOn ? "On" : "Off")}", () => { magnifierOn = !magnifierOn; }));
-        }
-        else if (flyout == ActiveFlyout.Power)
-        {
-            entries.Add(("Sleep", () =>
-            {
-                flyout = ActiveFlyout.None;
-                phase = ScreenPhase.Sleeping;
-                SetLoginControlsVisible(false);
-            }));
-            entries.Add(("Shut down", () => StartPowerAction("Shutting down", closeAfter: true)));
-            entries.Add(("Restart", () => StartPowerAction("Restarting", closeAfter: false)));
-        }
-
-        int h = entries.Count * itemH + 12;
-        flyoutRect = new Rectangle(ClientSize.Width - w - 20, powerBtnRect.Top - h - 8, w, h);
-
-        using var bg = new SolidBrush(Color.FromArgb(238, 28, 32, 38));
-        using var border = new Pen(Color.FromArgb(90, 255, 255, 255));
-        g.FillRectangle(bg, flyoutRect);
-        g.DrawRectangle(border, flyoutRect);
-
-        using var f = new Font("Segoe UI", 9.5f);
-        int y = flyoutRect.Top + 6;
-        foreach (var entry in entries)
-        {
-            var r = new Rectangle(flyoutRect.Left + 6, y, w - 12, itemH);
-            flyoutItems.Add((r, entry.Label, entry.Click));
-            g.DrawString(entry.Label, f, Brushes.White, r.Left + 10, r.Top + 8);
-            y += itemH;
-        }
-    }
-
-    private void StartPowerAction(string text, bool closeAfter)
-    {
-        flyout = ActiveFlyout.None;
-        powerActionText = text;
-        phase = ScreenPhase.PowerAction;
-        SetLoginControlsVisible(false);
-
-        phaseTimer.Stop();
-        phaseTimer.Interval = 2200;
-        phaseTimer.Tick += (_, _) =>
-        {
-            phaseTimer.Stop();
-            if (IsDisposed)
+            int col = index / rows;
+            int row = index % rows;
+            if (col >= cols)
                 return;
 
-            if (closeAfter)
-            {
-                Close();
-            }
-            else
-            {
-                phase = ScreenPhase.Login;
-                SetLoginControlsVisible(true);
-                PositionLoginControls();
-                passwordBox.Focus();
-                Invalidate();
-            }
-        };
-        phaseTimer.Start();
+            int cx = padX + col * cellW;
+            int cy = padY + row * cellH;
+            var cell = new Rectangle(cx, cy, cellW - 4, cellH - 6);
+            var icon = new Rectangle(cx + (cell.Width - 32) / 2, cy + 7, 32, 32);
+            var text = new Rectangle(cx + 2, cy + 43, cell.Width - 4, 36);
+            desktopLayout.Add((cell, icon, text, label, realIcon, fallbackKey));
+            index++;
+        }
+
+        AddNextLeft("Recycle Bin", RealWindowsIcons.GetRecycleBin(), "folder");
+        AddNextLeft("This PC", RealWindowsIcons.GetThisPC(), "folder");
+
+        foreach (var entry in desktopEntries)
+            AddNextLeft(entry.Name, RealWindowsIcons.GetForEntry(entry), entry.IconKey);
     }
 
-    private void DrawSimulatedDesktop(Graphics g)
+    private void PaintSimulatedDesktop(Graphics g)
     {
-        if (wallpaperBitmap is not null)
+        EnsureWallpaper();
+
+        int w = ClientSize.Width;
+        int h = ClientSize.Height;
+
+        if (wallpaperCache is not null)
         {
-            g.DrawImage(wallpaperBitmap, 0, 0, ClientSize.Width, ClientSize.Height);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(wallpaperCache, 0, 0, w, h);
         }
         else
         {
-            g.Clear(Color.FromArgb(14, 52, 102));
+            g.Clear(WindowsBlue);
         }
 
-        desktopIconRects.Clear();
+        int taskbarH = winVersion == "Windows 11" ? 48 : 40;
+        RebuildDesktopLayout(w, h, taskbarH);
 
-        var items = new List<(string Key, string Label, Bitmap? Icon)>
-        {
-            ("__thispc__", "This PC", RealWindowsIcons.GetThisPC()),
-            ("__recycle__", "Recycle Bin", RealWindowsIcons.GetRecycleBin())
-        };
-
-        foreach (var entry in desktopEntries.Take(8))
-        {
-            items.Add((entry.Name, entry.Name, RealWindowsIcons.GetForEntry(entry)));
-        }
-
-        int colX = 18;
-        int rowY = 18;
-        int tileW = 86;
-        int tileH = 82;
-        int taskbarH = windowsVersion == "Windows 11" ? 46 : 40;
-        int maxY = ClientSize.Height - taskbarH - tileH - 8;
-
-        using var labelFont = new Font("Segoe UI", 8.5f);
-        using var sf = new StringFormat
+        using var labelFont = new Font("Segoe UI", 8.25F, FontStyle.Regular);
+        using var labelSf = new StringFormat
         {
             Alignment = StringAlignment.Center,
             LineAlignment = StringAlignment.Near,
             Trimming = StringTrimming.EllipsisCharacter
         };
+        using var shadowBr = new SolidBrush(Color.FromArgb(215, 0, 0, 0));
 
-        foreach (var item in items)
+        for (int i = 0; i < desktopLayout.Count; i++)
         {
-            var tileRect = new Rectangle(colX, rowY, tileW, tileH);
-            desktopIconRects[item.Key] = tileRect;
+            var item = desktopLayout[i];
 
-            if (string.Equals(selectedDesktopItem, item.Key, StringComparison.OrdinalIgnoreCase))
+            // Real OS-matched Windows hover selection tile
+            if (i == hoveredDesktopIcon && !showDesktopErrorDialog)
             {
-                using var selBg = new SolidBrush(Color.FromArgb(95, 80, 168, 255));
-                using var selBorder = new Pen(Color.FromArgb(190, 140, 205, 255));
-                g.FillRectangle(selBg, tileRect);
-                g.DrawRectangle(selBorder, tileRect);
+                if (winVersion == "Windows 11")
+                {
+                    using var hp = RoundedRect(item.CellRect, 4);
+                    using var hb = new SolidBrush(Color.FromArgb(62, 255, 255, 255));
+                    using var hpen = new Pen(Color.FromArgb(145, 255, 255, 255), 1f);
+                    g.FillPath(hb, hp);
+                    g.DrawPath(hpen, hp);
+                }
+                else if (winVersion == "Windows 7")
+                {
+                    using var hp = RoundedRect(item.CellRect, 3);
+                    using var hb = new LinearGradientBrush(
+                        item.CellRect,
+                        Color.FromArgb(88, 220, 240, 255),
+                        Color.FromArgb(52, 160, 208, 250),
+                        LinearGradientMode.Vertical);
+                    using var hpen = new Pen(Color.FromArgb(175, 195, 228, 255), 1f);
+                    g.FillPath(hb, hp);
+                    g.DrawPath(hpen, hp);
+                }
+                else
+                {
+                    using var hb = new SolidBrush(Color.FromArgb(58, 255, 255, 255));
+                    using var hpen = new Pen(Color.FromArgb(150, 255, 255, 255), 1f);
+                    g.FillRectangle(hb, item.CellRect);
+                    g.DrawRectangle(hpen, item.CellRect);
+                }
             }
 
-            int iconSize = 36;
-            var iconRect = new Rectangle(tileRect.X + (tileW - iconSize) / 2, tileRect.Y + 6, iconSize, iconSize);
-            if (item.Icon is not null)
+            // Draw pixel-perfect 32x32 native Windows Shell icon
+            Image? iconImg = item.RealIcon;
+            if (iconImg is null)
             {
-                g.DrawImage(item.Icon, iconRect);
+                iconImg = VisualAssets.FileIcons.Images.ContainsKey(item.FallbackKey)
+                    ? VisualAssets.FileIcons.Images[item.FallbackKey]
+                    : VisualAssets.FileIcons.Images["txt"];
+            }
+
+            if (iconImg is not null)
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(iconImg, item.IconRect);
+            }
+
+            // Authentic soft multi-point Windows desktop drop-shadow text
+            using (var softShadow = new SolidBrush(Color.FromArgb(135, 0, 0, 0)))
+            {
+                g.DrawString(item.Label, labelFont, softShadow, new Rectangle(item.TextRect.X - 1, item.TextRect.Y + 1, item.TextRect.Width, item.TextRect.Height), labelSf);
+                g.DrawString(item.Label, labelFont, softShadow, new Rectangle(item.TextRect.X + 1, item.TextRect.Y, item.TextRect.Width, item.TextRect.Height), labelSf);
+            }
+            g.DrawString(item.Label, labelFont, shadowBr, new Rectangle(item.TextRect.X + 1, item.TextRect.Y + 1, item.TextRect.Width, item.TextRect.Height), labelSf);
+            g.DrawString(item.Label, labelFont, shadowBr, new Rectangle(item.TextRect.X, item.TextRect.Y + 1, item.TextRect.Width, item.TextRect.Height), labelSf);
+            g.DrawString(item.Label, labelFont, Brushes.White, item.TextRect, labelSf);
+        }
+
+        PaintSimulatedTaskbar(g, w, h, taskbarH);
+
+        if (showDesktopErrorDialog)
+            PaintDesktopErrorDialog(g, w, h);
+    }
+
+    private void PaintSimulatedTaskbar(Graphics g, int w, int h, int taskbarH)
+    {
+        int ty = h - taskbarH;
+        DateTime localNow = CountryTime.GetLocalTime(device.Country);
+        string timeText = localNow.ToString("h:mm tt");
+        string dateText = localNow.ToString("M/d/yyyy");
+        var explorerIcon = RealWindowsIcons.GetExplorer();
+        var browserIcon = RealWindowsIcons.GetBrowser();
+        var psIcon = RealWindowsIcons.GetPowerShell();
+        var notepadIcon = RealWindowsIcons.GetNotepad();
+        var wRng = DeviceSeed.CreateRandom(device, "weather-display");
+        int tempC = wRng.Next(14, 33);
+        string[] conditions = ["Mostly sunny", "Partly cloudy", "Clear", "Fair"];
+        string condText = conditions[wRng.Next(conditions.Length)];
+
+        if (winVersion == "Windows 11")
+        {
+            // Dark Mica / Acrylic frosted taskbar
+            using (var bg = new SolidBrush(Color.FromArgb(236, 28, 30, 34)))
+                g.FillRectangle(bg, 0, ty, w, taskbarH);
+            using (var topLine = new Pen(Color.FromArgb(52, 255, 255, 255)))
+                g.DrawLine(topLine, 0, ty, w, ty);
+
+            // Left Widgets Weather indicator
+            if (w >= 640)
+            {
+                using var sunBr = new SolidBrush(Color.FromArgb(250, 204, 21));
+                g.FillEllipse(sunBr, 16, ty + 14, 14, 14);
+                using var cloudBr = new SolidBrush(Color.FromArgb(230, 240, 250));
+                g.FillEllipse(cloudBr, 14, ty + 20, 14, 9);
+                g.FillEllipse(cloudBr, 21, ty + 18, 12, 11);
+
+                using var wFont = new Font("Segoe UI", 8.2F, FontStyle.Regular);
+                using var wSub = new Font("Segoe UI", 7.3F, FontStyle.Regular);
+                g.DrawString($"{tempC}°C", wFont, Brushes.White, 38, ty + 10);
+                using var dimBr = new SolidBrush(Color.FromArgb(190, 200, 215));
+                g.DrawString(condText, wSub, dimBr, 38, ty + 24);
+            }
+
+            // Centered Win11 Start + Search pill + Task View + real OS pinned icons
+            int searchW = w >= 720 ? 156 : 0;
+            int totalCenterW = 38 + (searchW > 0 ? searchW + 10 : 36) + 36 + 40 * 4;
+            int gx = (w - totalCenterW) / 2;
+            int iy = ty + (taskbarH - 22) / 2;
+
+            // Pixel-perfect Windows 11 4-pane gradient blue Start logo
+            Rectangle startBox = new Rectangle(gx + 8, iy + 1, 20, 20);
+            using (var startGrad = new LinearGradientBrush(
+                startBox,
+                Color.FromArgb(96, 205, 255),
+                Color.FromArgb(0, 120, 212),
+                LinearGradientMode.ForwardDiagonal))
+            {
+                g.FillRectangle(startGrad, startBox.X, startBox.Y, 9, 9);
+                g.FillRectangle(startGrad, startBox.X + 11, startBox.Y, 9, 9);
+                g.FillRectangle(startGrad, startBox.X, startBox.Y + 11, 9, 9);
+                g.FillRectangle(startGrad, startBox.X + 11, startBox.Y + 11, 9, 9);
+            }
+            gx += 38;
+
+            // Rounded Search pill
+            if (searchW > 0)
+            {
+                Rectangle pill = new Rectangle(gx, ty + 9, searchW, 30);
+                using (var pp = RoundedRect(pill, 15))
+                using (var pb = new SolidBrush(Color.FromArgb(56, 60, 68)))
+                using (var ppen = new Pen(Color.FromArgb(72, 255, 255, 255), 1f))
+                {
+                    g.FillPath(pb, pp);
+                    g.DrawPath(ppen, pp);
+                }
+                TryDrawNativeIcon(g, "\uE721", pill.X + 17f, pill.Y + 15f, 13f, Color.FromArgb(220, 226, 234), true);
+                using var sf = new Font("Segoe UI", 8.8F);
+                using var sb = new SolidBrush(Color.FromArgb(205, 212, 222));
+                g.DrawString("Search", sf, sb, pill.X + 30, pill.Y + 7);
+                gx += searchW + 10;
             }
             else
             {
-                using var fallbackBrush = new SolidBrush(Color.FromArgb(225, 232, 198, 92));
-                g.FillRectangle(fallbackBrush, iconRect);
+                TryDrawNativeIcon(g, "\uE721", gx + 16f, ty + taskbarH / 2f, 16f, Color.White, true);
+                gx += 36;
             }
 
-            var textRect = new RectangleF(tileRect.X + 2, tileRect.Y + 46, tileW - 4, 32);
-            var shadowRect = new RectangleF(textRect.X + 1, textRect.Y + 1, textRect.Width, textRect.Height);
-            using var shadowBrush = new SolidBrush(Color.FromArgb(185, 0, 0, 0));
-            g.DrawString(item.Label, labelFont, shadowBrush, shadowRect, sf);
-            g.DrawString(item.Label, labelFont, Brushes.White, textRect, sf);
-
-            rowY += tileH + 10;
-            if (rowY > maxY)
+            // Task View icon
+            using (var tvPen = new Pen(Color.FromArgb(220, 226, 234), 1.4f))
             {
-                rowY = 18;
-                colX += tileW + 12;
+                g.DrawRectangle(tvPen, gx + 8, iy + 5, 11, 10);
+                using var tvFill = new SolidBrush(Color.FromArgb(28, 30, 34));
+                g.FillRectangle(tvFill, gx + 13, iy + 9, 11, 10);
+                g.DrawRectangle(tvPen, gx + 13, iy + 9, 11, 10);
             }
+            gx += 36;
+
+            // Real pinned Windows icons (Explorer with active Win11 tile, Edge, PowerShell)
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            if (explorerIcon is not null)
+            {
+                Rectangle actTile = new Rectangle(gx + 1, ty + 4, 36, taskbarH - 8);
+                using (var ap = RoundedRect(actTile, 4))
+                using (var ab = new SolidBrush(Color.FromArgb(26, 255, 255, 255)))
+                    g.FillPath(ab, ap);
+                g.DrawImage(explorerIcon, gx + 7, ty + 11, 24, 24);
+                using var actBr = new SolidBrush(Color.FromArgb(96, 205, 255));
+                g.FillRectangle(actBr, gx + 12, h - 6, 14, 3);
+            }
+            gx += 40;
+            if (browserIcon is not null)
+                g.DrawImage(browserIcon, gx + 7, ty + 11, 24, 24);
+            gx += 40;
+            if (psIcon is not null)
+                g.DrawImage(psIcon, gx + 7, ty + 11, 24, 24);
+            gx += 40;
+            if (notepadIcon is not null)
+                g.DrawImage(notepadIcon, gx + 7, ty + 11, 24, 24);
+
+            // Right system tray (chevron, quick-settings cluster, right-aligned country clock)
+            float midY = ty + taskbarH / 2f;
+            TryDrawNativeIcon(g, "\uE70E", w - 186f, midY, 11f, Color.FromArgb(220, 226, 234), true);
+
+            Rectangle qsPill = new Rectangle(w - 170, ty + 7, 72, taskbarH - 14);
+            using (var qp = RoundedRect(qsPill, 4))
+            using (var qb = new SolidBrush(Color.FromArgb(18, 255, 255, 255)))
+                g.FillPath(qb, qp);
+            TryDrawNativeIcon(g, "\uE701", w - 156f, midY, 14f, Color.White, true);
+            TryDrawNativeIcon(g, "\uE767", w - 134f, midY, 14f, Color.White, true);
+            TryDrawNativeIcon(g, "\uE83F", w - 112f, midY, 14f, Color.White, true);
+
+            Rectangle clockRect = new Rectangle(w - 94, ty + 6, 72, taskbarH - 12);
+            using (var trayFont = new Font("Segoe UI", 8.0F))
+            using (var traySf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
+                g.DrawString($"{timeText}\n{dateText}", trayFont, Brushes.White, clockRect, traySf);
+
+            TryDrawNativeIcon(g, "\uE91C", w - 14f, midY, 13f, Color.FromArgb(215, 222, 232), true);
         }
-
-        DrawTaskbar(g, taskbarH);
-
-        if (startMenuOpen)
-            DrawStartMenu(g, taskbarH);
-
-        if (showDesktopErrorDialog)
-            DrawDesktopErrorDialog(g);
-    }
-
-    private void DrawTaskbar(Graphics g, int taskbarH)
-    {
-        var barRect = new Rectangle(0, ClientSize.Height - taskbarH, ClientSize.Width, taskbarH);
-
-        if (windowsVersion == "Windows 7")
+        else if (winVersion == "Windows 7")
         {
-            using var barBrush = new LinearGradientBrush(
-                barRect,
-                Color.FromArgb(215, 26, 54, 88),
-                Color.FromArgb(235, 14, 28, 48),
-                90f);
-            g.FillRectangle(barBrush, barRect);
-            using var topLine = new Pen(Color.FromArgb(140, 175, 212, 245));
-            g.DrawLine(topLine, 0, barRect.Top, ClientSize.Width, barRect.Top);
-        }
-        else if (windowsVersion == "Windows 11")
-        {
-            using var barBrush = new SolidBrush(Color.FromArgb(232, 26, 30, 38));
-            g.FillRectangle(barBrush, barRect);
-            using var topLine = new Pen(Color.FromArgb(70, 255, 255, 255));
-            g.DrawLine(topLine, 0, barRect.Top, ClientSize.Width, barRect.Top);
+            // Glossy Windows 7 Aero Glass taskbar
+            using (var bg = new LinearGradientBrush(
+                new Rectangle(0, ty, w, taskbarH),
+                Color.FromArgb(214, 46, 86, 132),
+                Color.FromArgb(238, 14, 30, 54),
+                LinearGradientMode.Vertical))
+            {
+                g.FillRectangle(bg, 0, ty, w, taskbarH);
+            }
+            using (var sheen = new SolidBrush(Color.FromArgb(34, 255, 255, 255)))
+                g.FillRectangle(sheen, 0, ty + 1, w, taskbarH / 2 - 2);
+            using (var topOuter = new Pen(Color.FromArgb(195, 20, 40, 68)))
+                g.DrawLine(topOuter, 0, ty, w, ty);
+            using (var topInner = new Pen(Color.FromArgb(160, 205, 232, 255)))
+                g.DrawLine(topInner, 0, ty + 1, w, ty + 1);
+
+            // Windows 7 Glossy Start Orb
+            Rectangle orb = new Rectangle(7, ty + 2, 36, 36);
+            using (var orbBg = new LinearGradientBrush(orb, Color.FromArgb(88, 184, 248), Color.FromArgb(12, 54, 114), LinearGradientMode.Vertical))
+                g.FillEllipse(orbBg, orb);
+            using (var orbGlow = new SolidBrush(Color.FromArgb(80, 255, 255, 255)))
+                g.FillEllipse(orbGlow, orb.X + 4, orb.Y + 2, orb.Width - 8, 14);
+            using (var orbRim = new Pen(Color.FromArgb(215, 215, 238, 255), 1.3f))
+                g.DrawEllipse(orbRim, orb);
+
+            // Classic 4-color Windows 7 flag inside orb
+            using (var rBr = new SolidBrush(Color.FromArgb(242, 80, 34)))
+                g.FillRectangle(rBr, orb.X + 10, orb.Y + 10, 7, 7);
+            using (var gBr = new SolidBrush(Color.FromArgb(127, 186, 0)))
+                g.FillRectangle(gBr, orb.X + 19, orb.Y + 10, 7, 7);
+            using (var bBr = new SolidBrush(Color.FromArgb(0, 164, 239)))
+                g.FillRectangle(bBr, orb.X + 10, orb.Y + 19, 7, 7);
+            using (var yBr = new SolidBrush(Color.FromArgb(255, 185, 0)))
+                g.FillRectangle(yBr, orb.X + 19, orb.Y + 19, 7, 7);
+
+            // Pinned Aero glass buttons with real OS icons
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            int px = 56;
+            foreach (var appIco in new[] { browserIcon, explorerIcon, notepadIcon, psIcon })
+            {
+                if (appIco is null)
+                    continue;
+                Rectangle slot = new Rectangle(px, ty + 3, 44, taskbarH - 6);
+                using (var sp = RoundedRect(slot, 3))
+                using (var sb = new SolidBrush(Color.FromArgb(38, 255, 255, 255)))
+                using (var spen = new Pen(Color.FromArgb(85, 255, 255, 255)))
+                {
+                    g.FillPath(sb, sp);
+                    g.DrawPath(spen, sp);
+                }
+                g.DrawImage(appIco, px + 10, ty + 8, 24, 24);
+                px += 50;
+            }
+
+            // Tray + Show Desktop Aero glass button
+            float midY = ty + taskbarH / 2f;
+            TryDrawNativeIcon(g, "\uE70E", w - 144f, midY, 10f, Color.White, false);
+            TryDrawNativeIcon(g, "\uE701", w - 122f, midY, 13f, Color.White, false);
+            TryDrawNativeIcon(g, "\uE767", w - 102f, midY, 13f, Color.White, false);
+
+            Rectangle clockRect = new Rectangle(w - 88, ty + 4, 70, taskbarH - 8);
+            using (var trayFont = new Font("Segoe UI", 8.0F))
+            using (var traySf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString($"{timeText}\n{dateText}", trayFont, Brushes.White, clockRect, traySf);
+
+            Rectangle peek = new Rectangle(w - 14, ty + 1, 14, taskbarH - 1);
+            using (var pb = new SolidBrush(Color.FromArgb(48, 255, 255, 255)))
+                g.FillRectangle(pb, peek);
+            using (var pp = new Pen(Color.FromArgb(135, 220, 240, 255)))
+                g.DrawRectangle(pp, peek);
         }
         else
         {
-            using var barBrush = new SolidBrush(Color.FromArgb(238, 16, 18, 22));
-            g.FillRectangle(barBrush, barRect);
-        }
+            // Pixel-perfect Windows 10 taskbar
+            using (var bg = new SolidBrush(Color.FromArgb(245, 16, 16, 16)))
+                g.FillRectangle(bg, 0, ty, w, taskbarH);
+            using (var topLine = new Pen(Color.FromArgb(35, 255, 255, 255)))
+                g.DrawLine(topLine, 0, ty, w, ty);
 
-        // Start button + pinned icons
-        int iconCount = 5;
-        int spacing = 44;
-        int startX = windowsVersion == "Windows 11"
-            ? (ClientSize.Width - iconCount * spacing) / 2
-            : 10;
-
-        startBtnRect = new Rectangle(startX, barRect.Top + (taskbarH - 32) / 2, 34, 32);
-        DrawWindowsLogoButton(g, startBtnRect);
-
-        var pinned = new Bitmap?[]
-        {
-            RealWindowsIcons.GetExplorer(),
-            RealWindowsIcons.GetBrowser(),
-            RealWindowsIcons.GetPowerShell(),
-            RealWindowsIcons.GetNotepad()
-        };
-
-        int px = startBtnRect.Right + 10;
-        foreach (var ico in pinned)
-        {
-            var r = new Rectangle(px, barRect.Top + (taskbarH - 24) / 2, 24, 24);
-            if (ico is not null)
-                g.DrawImage(ico, r);
-            px += spacing;
-        }
-
-        // System tray clock (country local time)
-        DateTime localNow = CountryTime.GetLocalTime(device.Country);
-        using var clockFont = new Font("Segoe UI", 8.5f);
-        var trayRect = new Rectangle(ClientSize.Width - 92, barRect.Top + 4, 82, taskbarH - 8);
-        using var sf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center };
-        g.DrawString(
-            $"{localNow:HH:mm}\n{localNow:dd/MM/yyyy}",
-            clockFont,
-            Brushes.White,
-            trayRect,
-            sf);
-    }
-
-    private void DrawWindowsLogoButton(Graphics g, Rectangle rect)
-    {
-        if (windowsVersion == "Windows 7")
-        {
-            var orb = new Rectangle(rect.X + 2, rect.Y + 1, 30, 30);
-            using var orbBrush = new LinearGradientBrush(orb, Color.FromArgb(95, 195, 255), Color.FromArgb(14, 72, 138), 90f);
-            g.FillEllipse(orbBrush, orb);
-            using var pen = new Pen(Color.FromArgb(200, 235, 250, 255));
-            g.DrawEllipse(pen, orb);
-        }
-
-        int cx = rect.X + rect.Width / 2;
-        int cy = rect.Y + rect.Height / 2;
-        int s = 6;
-        using var b = new SolidBrush(windowsVersion == "Windows 11" ? Color.FromArgb(72, 186, 255) : Color.White);
-        g.FillRectangle(b, cx - s - 1, cy - s - 1, s, s);
-        g.FillRectangle(b, cx + 1, cy - s - 1, s, s);
-        g.FillRectangle(b, cx - s - 1, cy + 1, s, s);
-        g.FillRectangle(b, cx + 1, cy + 1, s, s);
-    }
-
-    private void DrawStartMenu(Graphics g, int taskbarH)
-    {
-        int w = 320;
-        int h = 340;
-        int x = windowsVersion == "Windows 11" ? (ClientSize.Width - w) / 2 : 8;
-        int y = ClientSize.Height - taskbarH - h - 8;
-        startMenuRect = new Rectangle(x, y, w, h);
-
-        using var bg = new SolidBrush(Color.FromArgb(242, 30, 34, 42));
-        using var border = new Pen(Color.FromArgb(90, 255, 255, 255));
-        g.FillRectangle(bg, startMenuRect);
-        g.DrawRectangle(border, startMenuRect);
-
-        using var headerFont = new Font("Segoe UI", 10.5f, FontStyle.Bold);
-        using var itemFont = new Font("Segoe UI", 9.5f);
-        g.DrawString("Pinned", headerFont, Brushes.White, x + 16, y + 14);
-
-        string[] apps = ["File Explorer", "Microsoft Edge", "Windows PowerShell", "Notepad", "Settings", "Task Manager"];
-        int ay = y + 48;
-        foreach (string app in apps)
-        {
-            g.DrawString(app, itemFont, Brushes.WhiteSmoke, x + 22, ay);
-            ay += 34;
-        }
-
-        using var footerBrush = new SolidBrush(Color.FromArgb(220, 22, 26, 32));
-        g.FillRectangle(footerBrush, x + 1, y + h - 44, w - 2, 43);
-        g.DrawString(displayName, itemFont, Brushes.White, x + 16, y + h - 30);
-    }
-
-    private void DrawDesktopErrorDialog(Graphics g)
-    {
-        int w = 420;
-        int h = 160;
-        int x = (ClientSize.Width - w) / 2;
-        int y = (ClientSize.Height - h) / 2;
-        var dlg = new Rectangle(x, y, w, h);
-
-        using var shadow = new SolidBrush(Color.FromArgb(110, 0, 0, 0));
-        g.FillRectangle(shadow, x + 6, y + 6, w, h);
-
-        using var bg = new SolidBrush(Color.White);
-        using var border = new Pen(Color.FromArgb(140, 148, 160));
-        g.FillRectangle(bg, dlg);
-        g.DrawRectangle(border, dlg);
-
-        using var titleBar = new SolidBrush(Color.FromArgb(245, 246, 248));
-        g.FillRectangle(titleBar, x + 1, y + 1, w - 2, 30);
-
-        using var titleFont = new Font("Segoe UI", 9.5f);
-        g.DrawString("Windows Security", titleFont, Brushes.Black, x + 12, y + 7);
-
-        desktopErrorCloseRect = new Rectangle(x + w - 34, y + 4, 26, 22);
-        g.DrawString("X", titleFont, Brushes.DimGray, desktopErrorCloseRect.X + 8, desktopErrorCloseRect.Y + 3);
-
-        var errIcon = RealWindowsIcons.GetSystemErrorIcon();
-        if (errIcon is not null)
-            g.DrawImage(errIcon, new Rectangle(x + 20, y + 48, 34, 34));
-
-        using var msgFont = new Font("Segoe UI", 9.5f);
-        g.DrawString(
-            "Unexpected external activity detected",
-            msgFont,
-            Brushes.Black,
-            new RectangleF(x + 68, y + 54, w - 84, 44));
-
-        using var footer = new SolidBrush(Color.FromArgb(242, 243, 245));
-        g.FillRectangle(footer, x + 1, y + h - 42, w - 2, 41);
-
-        desktopErrorOkRect = new Rectangle(x + w - 92, y + h - 33, 76, 25);
-        using var okBg = new SolidBrush(Color.FromArgb(228, 228, 228));
-        using var okBorder = new Pen(Color.FromArgb(130, 130, 130));
-        g.FillRectangle(okBg, desktopErrorOkRect);
-        g.DrawRectangle(okBorder, desktopErrorOkRect);
-        DrawCenteredText(g, "OK", titleFont, Brushes.Black, desktopErrorOkRect.X + 38, desktopErrorOkRect.Y + 4);
-    }
-
-    private static void DrawAvatarSilhouette(Graphics g, Rectangle bounds)
-    {
-        int cx = bounds.X + bounds.Width / 2;
-        int headR = bounds.Width / 5;
-        var head = new Rectangle(cx - headR, bounds.Y + bounds.Height / 4 - headR / 2, headR * 2, headR * 2);
-        var shoulders = new Rectangle(
-            bounds.X + bounds.Width / 5,
-            head.Bottom + 6,
-            bounds.Width * 3 / 5,
-            bounds.Height / 2);
-
-        using var white = new SolidBrush(Color.FromArgb(235, 255, 255, 255));
-        g.FillEllipse(white, head);
-        g.FillPie(white, shoulders, 180, 180);
-    }
-
-    private void DrawSpinner(Graphics g, int cx, int cy, int radius, Color color)
-    {
-        for (int i = 0; i < 6; i++)
-        {
-            double angle = (spinnerAngle - i * 34) * Math.PI / 180.0;
-            float dx = cx + (float)(Math.Cos(angle) * radius);
-            float dy = cy + (float)(Math.Sin(angle) * radius);
-            int alpha = Math.Max(45, 255 - i * 36);
-            using var b = new SolidBrush(Color.FromArgb(alpha, color));
-            g.FillEllipse(b, dx - 3f, dy - 3f, 6f, 6f);
-        }
-    }
-
-    private static bool TryDrawNativeIcon(Graphics g, string glyph, Rectangle rect, Color color, float size)
-    {
-        string[] fontNames = ["Segoe Fluent Icons", "Segoe MDL2 Assets"];
-        foreach (string fontName in fontNames)
-        {
-            try
+            // Real perspective-angled Windows 10 Start logo
+            using (var wBr = new SolidBrush(Color.White))
             {
-                using var f = new Font(fontName, size, GraphicsUnit.Point);
-                if (!string.Equals(f.Name, fontName, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                using var b = new SolidBrush(color);
-                using var sf = new StringFormat
-                {
-                    Alignment = StringAlignment.Center,
-                    LineAlignment = StringAlignment.Center
-                };
-                g.DrawString(glyph, f, b, rect, sf);
-                return true;
+                PointF[] tl = [new(13, ty + 13.5f), new(20.5f, ty + 12.4f), new(20.5f, ty + 19.3f), new(13, ty + 19.3f)];
+                PointF[] tr = [new(21.8f, ty + 12.2f), new(30.5f, ty + 11f), new(30.5f, ty + 19.3f), new(21.8f, ty + 19.3f)];
+                PointF[] bl = [new(13, ty + 20.6f), new(20.5f, ty + 20.6f), new(20.5f, ty + 27.5f), new(13, ty + 26.4f)];
+                PointF[] br = [new(21.8f, ty + 20.6f), new(30.5f, ty + 20.6f), new(30.5f, ty + 28.9f), new(21.8f, ty + 27.7f)];
+                g.FillPolygon(wBr, tl);
+                g.FillPolygon(wBr, tr);
+                g.FillPolygon(wBr, bl);
+                g.FillPolygon(wBr, br);
             }
-            catch
+
+            // Crisp white Windows 10 search box
+            int sw = Math.Min(235, Math.Max(120, w / 4));
+            Rectangle searchBox = new Rectangle(46, ty + 1, sw, taskbarH - 2);
+            g.FillRectangle(Brushes.White, searchBox);
+            using (var sbPen = new Pen(Color.FromArgb(210, 210, 210)))
+                g.DrawRectangle(sbPen, searchBox);
+            TryDrawNativeIcon(g, "\uE721", searchBox.X + 18f, ty + taskbarH / 2f, 14f, Color.FromArgb(40, 40, 40), false);
+            using (var sf = new Font("Segoe UI", 9.0F))
+            using (var sb = new SolidBrush(Color.FromArgb(72, 72, 72)))
+                g.DrawString("Type here to search", sf, sb, searchBox.X + 34, ty + 11);
+
+            // Real pinned Windows 10 icons (Edge, File Explorer with active highlight, PowerShell)
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            int px = searchBox.Right + 14;
+            if (browserIcon is not null)
+                g.DrawImage(browserIcon, px, ty + 8, 24, 24);
+            px += 42;
+            if (explorerIcon is not null)
             {
+                using var actBg = new SolidBrush(Color.FromArgb(30, 255, 255, 255));
+                g.FillRectangle(actBg, px - 8, ty + 1, 40, taskbarH - 1);
+                g.DrawImage(explorerIcon, px, ty + 8, 24, 24);
+                using var activeLine = new SolidBrush(Color.FromArgb(118, 185, 237));
+                g.FillRectangle(activeLine, px - 8, h - 2, 40, 2);
             }
-        }
+            px += 42;
+            if (psIcon is not null)
+                g.DrawImage(psIcon, px, ty + 8, 24, 24);
+            px += 42;
+            if (notepadIcon is not null)
+                g.DrawImage(notepadIcon, px, ty + 8, 24, 24);
 
-        return false;
-    }
-
-    private static void DrawCenteredText(Graphics g, string text, Font font, Brush brush, int cx, int y)
-    {
-        SizeF sz = g.MeasureString(text, font);
-        g.DrawString(text, font, brush, cx - sz.Width / 2f, y);
-    }
-}
-
-internal static class DummyFileEngine
-{
-    public sealed class DummyEntry
-    {
-        public string Name { get; init; } = "";
-        public bool IsFolder { get; init; }
-        public long SizeBytes { get; init; }
-        public DateTime Modified { get; init; }
-        public string Category { get; init; } = "";
-        public string PreviewText { get; init; } = "";
-    }
-
-    private static readonly string[] FolderPool =
-    [
-        "Invoices",
-        "Bookings",
-        "Reports",
-        "Clients",
-        "Archive",
-        "Exports",
-        "Statements",
-        "Contracts",
-        "Templates",
-        "Projects"
-    ];
-
-    private static readonly string[] TopicPool =
-    [
-        "Quarterly_Summary",
-        "Client_Ledger",
-        "Booking_Schedule",
-        "Invoice_Batch",
-        "Payroll_Notes",
-        "Operations_Brief",
-        "Vendor_List",
-        "Tax_Working",
-        "Account_Audit",
-        "Service_Plan",
-        "Monthly_Reconcile",
-        "Team_Handover"
-    ];
-
-    private static readonly string[] Extensions = [".pdf", ".xlsx", ".docx", ".txt", ".csv", ".png", ".zip"];
-
-    public static List<DummyEntry> BuildEntries(Device device)
-    {
-        DateTime localNow = CountryTime.GetLocalTime(device.Country);
-        int dayKey = (localNow.Year * 1000) + localNow.DayOfYear;
-        bool isWeekday = localNow.DayOfWeek is >= DayOfWeek.Monday and <= DayOfWeek.Friday;
-
-        var baseRng = DeviceSeed.CreateRandom(device, "dummy-files-base");
-        var dayRng = DeviceSeed.CreateRandom(device, $"dummy-files-day-{dayKey}");
-
-        var list = new List<DummyEntry>();
-        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        int folderCount = 2 + baseRng.Next(3);
-        for (int i = 0; i < folderCount; i++)
-        {
-            string name = FolderPool[baseRng.Next(FolderPool.Length)];
-            if (!used.Add(name))
-                continue;
-
-            list.Add(new DummyEntry
+            // Right system tray: optional Weather pill + chevron, wifi, volume, ENG, country clock, Action Center, Show Desktop
+            float midY = ty + taskbarH / 2f;
+            if (w >= 760)
             {
-                Name = name,
-                IsFolder = true,
-                SizeBytes = 0,
-                Modified = localNow.AddDays(-baseRng.Next(1, 35)).AddMinutes(-baseRng.Next(10, 600)),
-                Category = "File folder",
-                PreviewText = $"Folder containing {3 + baseRng.Next(14)} items."
-            });
-        }
-
-        int fileCount = 7 + (isWeekday ? dayRng.Next(3) : 1);
-        for (int i = 0; i < fileCount; i++)
-        {
-            string topic = TopicPool[(baseRng.Next(TopicPool.Length) + i) % TopicPool.Length];
-            string ext = Extensions[baseRng.Next(Extensions.Length)];
-            string stamp = localNow.AddDays(-dayRng.Next(0, 18)).ToString("yyyyMM");
-            string fileName = $"{topic}_{stamp}{ext}";
-            if (!used.Add(fileName))
-                fileName = $"{topic}_{stamp}_{i + 1}{ext}";
-
-            long size = ext switch
-            {
-                ".zip" => 420_000 + baseRng.Next(2_800_000),
-                ".pdf" => 95_000 + baseRng.Next(920_000),
-                ".png" => 140_000 + baseRng.Next(1_100_000),
-                ".xlsx" => 32_000 + baseRng.Next(290_000),
-                ".docx" => 24_000 + baseRng.Next(185_000),
-                _ => 2_400 + baseRng.Next(48_000)
-            };
-
-            DateTime mod = i < 2 && isWeekday
-                ? localNow.AddMinutes(-dayRng.Next(12, 260))
-                : localNow.AddDays(-baseRng.Next(1, 45)).AddMinutes(-baseRng.Next(5, 720));
-
-            list.Add(new DummyEntry
-            {
-                Name = fileName,
-                IsFolder = false,
-                SizeBytes = size,
-                Modified = mod,
-                Category = ext.TrimStart('.').ToUpperInvariant() + " File",
-                PreviewText = $"Document: {fileName}\r\nOwner: {device.UserPC}\r\nHost: {device.IP}\r\nUpdated: {mod:yyyy-MM-dd HH:mm}"
-            });
-        }
-
-        return list
-            .OrderByDescending(x => x.IsFolder)
-            .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-    }
-}
-
-
-internal sealed class FileManagerWindow : Form
-{
-    private readonly Device device;
-    private readonly bool fullSelfMode;
-    private readonly TextBox pathBox = new();
-    private readonly ListView list = new();
-    private readonly Label statusLabel = new();
-
-    public FileManagerWindow(Device device, string action)
-    {
-        this.device = device;
-        fullSelfMode = device.SelfDesktop && device.FullSelf;
-
-        Text = $"{action} - {device.UserPC} ({device.IP})";
-        ClientSize = new Size(860, 520);
-        StartPosition = FormStartPosition.CenterParent;
-        Icon = VisualAssets.AppIcon;
-
-        var top = new Panel { Dock = DockStyle.Top, Height = 38, Padding = new Padding(8, 6, 8, 6) };
-        var upBtn = new Button { Text = "Up", Width = 54, Dock = DockStyle.Left };
-        var refreshBtn = new Button { Text = "Refresh", Width = 76, Dock = DockStyle.Right };
-        pathBox.Dock = DockStyle.Fill;
-
-        top.Controls.Add(pathBox);
-        top.Controls.Add(upBtn);
-        top.Controls.Add(refreshBtn);
-
-        list.Dock = DockStyle.Fill;
-        list.View = View.Details;
-        list.FullRowSelect = true;
-        list.GridLines = true;
-        list.Columns.Add("Name", 300);
-        list.Columns.Add("Type", 140);
-        list.Columns.Add("Size", 120);
-        list.Columns.Add("Modified", 180);
-
-        statusLabel.Dock = DockStyle.Bottom;
-        statusLabel.Height = 26;
-        statusLabel.TextAlign = ContentAlignment.MiddleLeft;
-        statusLabel.Padding = new Padding(8, 0, 8, 0);
-
-        Controls.Add(list);
-        Controls.Add(top);
-        Controls.Add(statusLabel);
-
-        string initialPath = fullSelfMode
-            ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
-            : $@"C:\Users\{DeviceSeed.ExtractUser(device)}\Desktop";
-
-        pathBox.Text = initialPath;
-
-        upBtn.Click += (_, _) => NavigateUp();
-        refreshBtn.Click += (_, _) => LoadDirectory(pathBox.Text);
-        pathBox.KeyDown += (_, e) =>
-        {
-            if (e.KeyCode == Keys.Enter)
-            {
-                e.SuppressKeyPress = true;
-                LoadDirectory(pathBox.Text);
+                using var sunBr = new SolidBrush(Color.FromArgb(250, 204, 21));
+                g.FillEllipse(sunBr, w - 314, ty + 12, 12, 12);
+                using var cloudBr = new SolidBrush(Color.FromArgb(230, 240, 250));
+                g.FillEllipse(cloudBr, w - 316, ty + 18, 12, 8);
+                using var wf = new Font("Segoe UI", 8.2F);
+                g.DrawString($"{tempC}°C {condText}", wf, Brushes.White, w - 298, ty + 12);
             }
-        };
 
-        list.DoubleClick += (_, _) => OpenSelected();
+            TryDrawNativeIcon(g, "\uE70E", w - 208f, midY, 10f, Color.White, false);
+            TryDrawNativeIcon(g, "\uE701", w - 186f, midY, 14f, Color.White, false);
+            TryDrawNativeIcon(g, "\uE767", w - 164f, midY, 14f, Color.White, false);
 
-        LoadDirectory(initialPath);
+            using (var langFont = new Font("Segoe UI", 8.0F))
+            using (var langSf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString("ENG", langFont, Brushes.White, new Rectangle(w - 148, ty, 32, taskbarH), langSf);
+
+            Rectangle clockRect = new Rectangle(w - 116, ty + 4, 72, taskbarH - 8);
+            using (var trayFont = new Font("Segoe UI", 8.0F))
+            using (var traySf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString($"{timeText}\n{dateText}", trayFont, Brushes.White, clockRect, traySf);
+
+            TryDrawNativeIcon(g, "\uE91C", w - 28f, midY, 14f, Color.White, false);
+
+            // Classic Windows 10 Show Desktop vertical divider line
+            using var peekLine = new Pen(Color.FromArgb(95, 255, 255, 255));
+            g.DrawLine(peekLine, w - 6, ty + 1, w - 6, h - 1);
+        }
     }
 
-    private void NavigateUp()
+    private void PaintDesktopErrorDialog(Graphics g, int w, int h)
     {
-        if (fullSelfMode)
+        using (var dim = new SolidBrush(Color.FromArgb(65, 0, 0, 0)))
+            g.FillRectangle(dim, 0, 0, w, h);
+
+        int dw = Math.Min(402, w - 40);
+        int dh = 156;
+        int dx = (w - dw) / 2;
+        int dy = (h - dh) / 2;
+        desktopDialogRect = new Rectangle(dx, dy, dw, dh);
+        bool isWin11 = winVersion == "Windows 11";
+        bool isWin7 = winVersion == "Windows 7";
+
+        // Authentic soft window shadow
+        for (int s = 6; s >= 1; s--)
         {
-            try
+            using var sh = new SolidBrush(Color.FromArgb(14, 0, 0, 0));
+            if (isWin11)
             {
-                var parent = Directory.GetParent(pathBox.Text.Trim());
-                if (parent is not null)
-                    LoadDirectory(parent.FullName);
-            }
-            catch
-            {
-            }
-            return;
-        }
-
-        string p = pathBox.Text.TrimEnd('\\');
-        int idx = p.LastIndexOf('\\');
-        if (idx > 2)
-            LoadDirectory(p[..idx]);
-    }
-
-    private void OpenSelected()
-    {
-        if (list.SelectedItems.Count == 0)
-            return;
-
-        var item = list.SelectedItems[0];
-        if (fullSelfMode)
-        {
-            string fullPath = Path.Combine(pathBox.Text, item.Text);
-            if (Directory.Exists(fullPath))
-                LoadDirectory(fullPath);
-            return;
-        }
-
-        if (item.Tag is DummyFileEngine.DummyEntry entry)
-        {
-            if (entry.IsFolder)
-            {
-                LoadDirectory(Path.Combine(pathBox.Text, entry.Name));
+                using var sp = RoundedRect(new Rectangle(dx - s / 2, dy + s, dw + s, dh + s / 2), 8);
+                g.FillPath(sh, sp);
             }
             else
             {
-                MessageBox.Show(this, entry.PreviewText, entry.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                g.FillRectangle(sh, dx - s / 2, dy + s, dw + s, dh + s / 2);
             }
+        }
+
+        // Main white dialog body
+        if (isWin11)
+        {
+            using var bodyPath = RoundedRect(desktopDialogRect, 8);
+            g.FillPath(Brushes.White, bodyPath);
+        }
+        else
+        {
+            g.FillRectangle(Brushes.White, desktopDialogRect);
+        }
+
+        // Windows 7 Aero blue glass title bar
+        if (isWin7)
+        {
+            Rectangle tb = new Rectangle(dx, dy, dw, 30);
+            using var aero = new LinearGradientBrush(tb, Color.FromArgb(205, 228, 248), Color.FromArgb(168, 206, 238), LinearGradientMode.Vertical);
+            g.FillRectangle(aero, tb);
+        }
+
+        // Footer bar
+        Rectangle footerRect = new Rectangle(dx + 1, dy + dh - 48, dw - 2, 47);
+        using (var footerBr = new SolidBrush(Color.FromArgb(240, 240, 240)))
+            g.FillRectangle(footerBr, footerRect);
+        using (var divPen = new Pen(Color.FromArgb(223, 223, 223)))
+            g.DrawLine(divPen, dx + 1, footerRect.Top, dx + dw - 1, footerRect.Top);
+
+        // Title bar text
+        using (var titleFont = new Font("Segoe UI", 9.2F, FontStyle.Regular))
+            g.DrawString("Windows", titleFont, Brushes.Black, dx + 12, dy + 8);
+
+        // Close 'X' button
+        desktopDialogCloseRect = new Rectangle(dx + dw - 38, dy + 1, 37, 29);
+        if (hoverDialogClose)
+        {
+            using var redBr = new SolidBrush(Color.FromArgb(232, 17, 35));
+            g.FillRectangle(redBr, desktopDialogCloseRect);
+        }
+        using (var xPen = new Pen(hoverDialogClose ? Color.White : Color.FromArgb(75, 75, 75), 1.25f))
+        {
+            int cx = desktopDialogCloseRect.X + desktopDialogCloseRect.Width / 2;
+            int cy = desktopDialogCloseRect.Y + desktopDialogCloseRect.Height / 2;
+            g.DrawLine(xPen, cx - 4, cy - 4, cx + 4, cy + 4);
+            g.DrawLine(xPen, cx + 4, cy - 4, cx - 4, cy + 4);
+        }
+
+        // Real native Windows SystemIcons.Error icon
+        Rectangle errIcon = new Rectangle(dx + 22, dy + 50, 32, 32);
+        var realErr = RealWindowsIcons.GetSystemErrorIcon();
+        if (realErr is not null)
+        {
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(realErr, errIcon);
+        }
+        else
+        {
+            using var errBr = new SolidBrush(Color.FromArgb(216, 40, 40));
+            g.FillEllipse(errBr, errIcon);
+        }
+
+        // Exact requested message text
+        Rectangle msgRect = new Rectangle(errIcon.Right + 16, dy + 46, dw - (errIcon.Right - dx) - 28, 46);
+        using (var msgFont = new Font("Segoe UI", 9.6F, FontStyle.Regular))
+        using (var msgSf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
+            g.DrawString("Unexpected external activity detected", msgFont, Brushes.Black, msgRect, msgSf);
+
+        // Authentic Windows OK button
+        desktopDialogOkRect = new Rectangle(dx + dw - 96, dy + dh - 36, 82, 26);
+        if (isWin11)
+        {
+            using var okPath = RoundedRect(desktopDialogOkRect, 4);
+            using var okBg = new SolidBrush(hoverDialogOk ? Color.FromArgb(236, 244, 252) : Color.White);
+            using var okBorder = new Pen(Color.FromArgb(0, 103, 192), 1.4f);
+            g.FillPath(okBg, okPath);
+            g.DrawPath(okBorder, okPath);
+        }
+        else
+        {
+            using var okBg = new SolidBrush(hoverDialogOk ? Color.FromArgb(229, 241, 251) : Color.FromArgb(225, 225, 225));
+            using var okBorder = new Pen(Color.FromArgb(0, 120, 215), hoverDialogOk ? 1.8f : 1.4f);
+            g.FillRectangle(okBg, desktopDialogOkRect);
+            g.DrawRectangle(okBorder, desktopDialogOkRect);
+        }
+
+        using (var okFont = new Font("Segoe UI", 9.0F, FontStyle.Regular))
+        using (var okSf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            g.DrawString("OK", okFont, Brushes.Black, desktopDialogOkRect, okSf);
+
+        // Crisp outer dialog border
+        if (isWin11)
+        {
+            using var borderPath = RoundedRect(desktopDialogRect, 8);
+            using var borderPen = new Pen(Color.FromArgb(120, 120, 120), 1f);
+            g.DrawPath(borderPen, borderPath);
+        }
+        else
+        {
+            using var borderPen = new Pen(Color.FromArgb(0, 120, 215), 1.2f);
+            g.DrawRectangle(borderPen, desktopDialogRect);
         }
     }
 
-    private void LoadDirectory(string path)
+    private void PaintSelfDesktop(Graphics g)
     {
-        list.BeginUpdate();
-        list.Items.Clear();
+        int w = ClientSize.Width;
+        int h = ClientSize.Height;
+        const int barH = 28;
 
+        g.Clear(Color.FromArgb(16, 18, 22));
+
+        // Top RDP-style local preview bar
+        using (var barBg = new SolidBrush(Color.FromArgb(26, 30, 38)))
+            g.FillRectangle(barBg, 0, 0, w, barH);
+        using (var barLine = new Pen(Color.FromArgb(55, 65, 81)))
+            g.DrawLine(barLine, 0, barH - 1, w, barH - 1);
+
+        string res = selfFrame is not null ? $"{selfFrame.Width}×{selfFrame.Height}" : "Capturing...";
+        using (var barFont = new Font("Segoe UI", 8.5F, FontStyle.Regular))
+        using (var dotBrush = new SolidBrush(Color.FromArgb(74, 222, 128)))
+        {
+            g.FillEllipse(dotBrush, 10, 10, 8, 8);
+            g.DrawString(
+                $"{device.IP}  —  Local PC Preview (Self)  |  {res}",
+                barFont,
+                Brushes.White,
+                24,
+                6);
+        }
+
+        selfDisconnectRect = new Rectangle(w - 86, 3, 78, barH - 6);
+        using (var dp = RoundedRect(selfDisconnectRect, 4))
+        using (var db = new SolidBrush(hoverSelfDisconnect ? Color.FromArgb(220, 38, 38) : Color.FromArgb(185, 28, 28)))
+            g.FillPath(db, dp);
+
+        using (var btnFont = new Font("Segoe UI", 8.5F, FontStyle.Bold))
+        using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            g.DrawString("Disconnect", btnFont, Brushes.White, selfDisconnectRect, sf);
+
+        if (selfFrame is null)
+            return;
+
+        int viewW = w;
+        int viewH = Math.Max(1, h - barH);
+        float scale = Math.Min((float)viewW / selfFrame.Width, (float)viewH / selfFrame.Height);
+        float drawW = selfFrame.Width * scale;
+        float drawH = selfFrame.Height * scale;
+        float dx = (viewW - drawW) / 2f;
+        float dy = barH + (viewH - drawH) / 2f;
+
+        g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+        g.DrawImage(selfFrame, dx, dy, drawW, drawH);
+    }
+
+    private void PaintBufferingScreen(Graphics g, string primaryText, bool showSecondary)
+    {
+        g.Clear(WindowsBlue);
+
+        int w = ClientSize.Width;
+        int h = ClientSize.Height;
+
+        const float spinnerSize = 64f;
+        const float gap1 = 18f;
+        const float gap2 = 10f;
+        const string secondaryText = "It's taking longer than usual";
+
+        using var primaryFont = new Font("Segoe UI", 15F, FontStyle.Regular);
+        using var secondaryFont = new Font("Segoe UI", 10.5F, FontStyle.Regular);
+        using var primaryBrush = new SolidBrush(Color.White);
+        using var secondaryBrush = new SolidBrush(Color.FromArgb(228, 240, 255));
+
+        SizeF primarySize = g.MeasureString(primaryText, primaryFont);
+        SizeF secondarySize = showSecondary ? g.MeasureString(secondaryText, secondaryFont) : SizeF.Empty;
+
+        float totalHeight = spinnerSize + gap1 + primarySize.Height +
+                            (showSecondary ? gap2 + secondarySize.Height : 0f);
+
+        float startY = Math.Max(20f, (h - totalHeight) / 2f);
+        float cx = w / 2f;
+        float cy = startY + (spinnerSize / 2f);
+
+        DrawSpinnerDots(g, cx, cy, spinnerSize * 0.36f, 3.5f);
+
+        float primaryY = startY + spinnerSize + gap1;
+        g.DrawString(
+            primaryText,
+            primaryFont,
+            primaryBrush,
+            (w - primarySize.Width) / 2f,
+            primaryY);
+
+        if (showSecondary)
+        {
+            float secondaryY = primaryY + primarySize.Height + gap2;
+            g.DrawString(
+                secondaryText,
+                secondaryFont,
+                secondaryBrush,
+                (w - secondarySize.Width) / 2f,
+                secondaryY);
+        }
+    }
+
+    private void DrawSpinnerDots(Graphics g, float cx, float cy, float radius, float dotRadius)
+    {
+        double elapsed = renderedElapsed % CycleSeconds;
+
+        for (int i = 0; i < DotCount; i++)
+        {
+            double tLocal = elapsed - (i * DotDelaySeconds);
+            if (tLocal < 0 || tLocal > ActiveSpanSeconds)
+                continue;
+
+            double p = tLocal / ActiveSpanSeconds;
+            double angleDeg = 90.0 + (p * 720.0) - (52.0 * Math.Sin(p * Math.PI * 4.0));
+            double angleRad = angleDeg * Math.PI / 180.0;
+
+            float x = cx + (float)(radius * Math.Cos(angleRad));
+            float y = cy + (float)(radius * Math.Sin(angleRad));
+
+            double alphaFactor = 1.0;
+            if (p < 0.08)
+                alphaFactor = p / 0.08;
+            else if (p > 0.88)
+                alphaFactor = (1.0 - p) / 0.12;
+
+            int alpha = Math.Clamp((int)(alphaFactor * 255), 0, 255);
+
+            using var dotBrush = new SolidBrush(Color.FromArgb(alpha, Color.White));
+            g.FillEllipse(dotBrush, x - dotRadius, y - dotRadius, dotRadius * 2f, dotRadius * 2f);
+        }
+    }
+
+    private void PaintLoginScreen(Graphics g)
+    {
+        EnsureWallpaper();
+        int w = ClientSize.Width;
+        int h = ClientSize.Height;
+
+        if (highContrast)
+        {
+            g.Clear(Color.Black);
+        }
+        else if (wallpaperCache is not null)
+        {
+            g.DrawImage(wallpaperCache, 0, 0, w, h);
+            int veilAlpha = winVersion == "Windows 7" ? 28 : (winVersion == "Windows 11" ? 58 : 42);
+            using var veil = new SolidBrush(Color.FromArgb(veilAlpha, 0, 0, 0));
+            g.FillRectangle(veil, 0, 0, w, h);
+        }
+        else
+        {
+            g.Clear(WindowsBlue);
+        }
+
+        if (winVersion == "Windows 7")
+            PaintWin7Login(g, w, h);
+        else if (winVersion == "Windows 11")
+            PaintWin11Login(g, w, h);
+        else
+            PaintWin10Login(g, w, h);
+
+        if (flyout != ActiveFlyout.None)
+            PaintFlyout(g);
+    }
+
+    private void PaintWin10Login(Graphics g, int w, int h)
+    {
+        int avatarSize = 132;
+        int ax = (w - avatarSize) / 2;
+        int ay = (int)(h * 0.59f) - avatarSize - 68;
+        DrawUserAvatarCircle(g, ax, ay, avatarSize, Color.FromArgb(168, 168, 172, 178));
+
+        using var nameFont = new Font("Segoe UI", largeText ? 30F : 26F, FontStyle.Regular);
+        SizeF nameSize = g.MeasureString(displayName, nameFont);
+        DrawShadowText(g, displayName, nameFont, Color.White, (w - nameSize.Width) / 2f, ay + avatarSize + 14);
+
+        int boxY = (int)(h * 0.59f);
+
+        if (signedIn)
+        {
+            DrawSpinnerDots(g, w / 2f, boxY + 14, 14f, 2.5f);
+            using var welcomeFont = new Font("Segoe UI", 13F, FontStyle.Regular);
+            SizeF ws = g.MeasureString("Welcome", welcomeFont);
+            DrawShadowText(g, "Welcome", welcomeFont, Color.White, (w - ws.Width) / 2f, boxY + 38);
+        }
+        else
+        {
+            int boxW = 248;
+            int boxH = 34;
+            int totalW = boxW + 34;
+            int x = (w - totalW) / 2;
+
+            using (var bg = new SolidBrush(Color.White))
+                g.FillRectangle(bg, x, boxY, boxW, boxH);
+            using (var border = new Pen(highContrast ? Color.Yellow : Color.FromArgb(200, 255, 255, 255), 1.5f))
+                g.DrawRectangle(border, x, boxY, boxW, boxH);
+
+            Color btnFill = hoveredButton == 0
+                ? Color.FromArgb(210, 120, 120, 126)
+                : Color.FromArgb(165, 92, 92, 96);
+            using (var btnBg = new SolidBrush(btnFill))
+                g.FillRectangle(btnBg, submitRect);
+            using (var btnBorder = new Pen(Color.FromArgb(190, 255, 255, 255), 1.2f))
+                g.DrawRectangle(btnBorder, submitRect);
+
+            DrawRightArrow(g, submitRect, Color.White);
+
+            if (checkingPassword)
+            {
+                DrawSpinnerDots(g, w / 2f, boxY + boxH + 28, 11f, 2.2f);
+            }
+            else if (!string.IsNullOrEmpty(loginFeedback))
+            {
+                using var errFont = new Font("Segoe UI", largeText ? 12F : 10.5F, FontStyle.Regular);
+                SizeF es = g.MeasureString(loginFeedback, errFont);
+                DrawShadowText(g, loginFeedback, errFont, Color.White, (w - es.Width) / 2f, boxY + boxH + 14);
+            }
+        }
+
+        DrawModernBottomRightIcons(g, isWin11: false);
+    }
+
+    private void PaintWin11Login(Graphics g, int w, int h)
+    {
+        int avatarSize = 138;
+        int ax = (w - avatarSize) / 2;
+        int ay = (int)(h * 0.58f) - avatarSize - 68;
+
+        using (var shadow = new SolidBrush(Color.FromArgb(65, 0, 0, 0)))
+            g.FillEllipse(shadow, ax + 2, ay + 4, avatarSize, avatarSize);
+
+        DrawUserAvatarCircle(g, ax, ay, avatarSize, Color.FromArgb(185, 130, 140, 156));
+
+        using var nameFont = new Font("Segoe UI Semibold", largeText ? 28F : 24F, FontStyle.Regular);
+        SizeF nameSize = g.MeasureString(displayName, nameFont);
+        DrawShadowText(g, displayName, nameFont, Color.White, (w - nameSize.Width) / 2f, ay + avatarSize + 14);
+
+        int boxY = (int)(h * 0.58f);
+
+        if (signedIn)
+        {
+            DrawSpinnerDots(g, w / 2f, boxY + 14, 14f, 2.5f);
+            using var welcomeFont = new Font("Segoe UI", 12.5F, FontStyle.Regular);
+            SizeF ws = g.MeasureString("Welcome", welcomeFont);
+            DrawShadowText(g, "Welcome", welcomeFont, Color.White, (w - ws.Width) / 2f, boxY + 38);
+        }
+        else
+        {
+            int boxW = 286;
+            int boxH = 36;
+            int x = (w - boxW) / 2;
+            var rect = new Rectangle(x, boxY, boxW, boxH);
+
+            using var pill = RoundedRect(rect, 6);
+            using (var bg = new SolidBrush(Color.FromArgb(228, 32, 37, 46)))
+                g.FillPath(bg, pill);
+            using (var border = new Pen(highContrast ? Color.Yellow : Color.FromArgb(95, 255, 255, 255), 1f))
+                g.DrawPath(border, pill);
+
+            using (var accent = new Pen(Color.FromArgb(230, 96, 205, 255), 2f))
+                g.DrawLine(accent, x + 4, boxY + boxH - 1, x + boxW - 4, boxY + boxH - 1);
+
+            if (hoveredButton == 0)
+            {
+                using var hov = new SolidBrush(Color.FromArgb(55, 255, 255, 255));
+                using var hp = RoundedRect(submitRect, 4);
+                g.FillPath(hov, hp);
+            }
+
+            DrawRightArrow(g, submitRect, Color.FromArgb(235, 255, 255, 255));
+
+            if (checkingPassword)
+            {
+                DrawSpinnerDots(g, w / 2f, boxY + boxH + 28, 11f, 2.2f);
+            }
+            else if (!string.IsNullOrEmpty(loginFeedback))
+            {
+                using var errFont = new Font("Segoe UI", largeText ? 11.5F : 10F, FontStyle.Regular);
+                SizeF es = g.MeasureString(loginFeedback, errFont);
+                DrawShadowText(g, loginFeedback, errFont, Color.FromArgb(255, 232, 232), (w - es.Width) / 2f, boxY + boxH + 14);
+            }
+        }
+
+        DrawModernBottomRightIcons(g, isWin11: true);
+    }
+
+    private void PaintWin7Login(Graphics g, int w, int h)
+    {
+        int frameSize = 108;
+        int fx = (w - frameSize) / 2;
+        int fy = (int)(h * 0.56f) - frameSize - 56;
+
+        var outer = new Rectangle(fx, fy, frameSize, frameSize);
+        using (var outerPath = RoundedRect(outer, 10))
+        {
+            using var glass = new LinearGradientBrush(
+                outer,
+                Color.FromArgb(140, 235, 248, 255),
+                Color.FromArgb(90, 80, 145, 205),
+                LinearGradientMode.Vertical);
+            g.FillPath(glass, outerPath);
+            using var border = new Pen(Color.FromArgb(200, 255, 255, 255), 1.5f);
+            g.DrawPath(border, outerPath);
+        }
+
+        var inner = new Rectangle(fx + 10, fy + 10, frameSize - 20, frameSize - 20);
+        using (var innerBg = new LinearGradientBrush(
+            inner,
+            Color.FromArgb(240, 248, 255),
+            Color.FromArgb(182, 212, 242),
+            LinearGradientMode.Vertical))
+            g.FillRectangle(innerBg, inner);
+
+        using (var sil = new SolidBrush(Color.FromArgb(72, 112, 158)))
+        {
+            int head = 28;
+            g.FillEllipse(sil, inner.X + (inner.Width - head) / 2, inner.Y + 14, head, head);
+            g.FillPie(sil, inner.X + 12, inner.Y + 46, inner.Width - 24, 54, 180, 180);
+        }
+
+        using var nameFont = new Font("Segoe UI", largeText ? 19F : 16F, FontStyle.Regular);
+        SizeF nameSize = g.MeasureString(displayName, nameFont);
+        DrawShadowText(g, displayName, nameFont, Color.White, (w - nameSize.Width) / 2f, fy + frameSize + 10);
+
+        int boxY = (int)(h * 0.56f);
+
+        if (signedIn)
+        {
+            DrawSpinnerDots(g, w / 2f, boxY + 14, 12f, 2.2f);
+            using var welcomeFont = new Font("Segoe UI", 12F, FontStyle.Regular);
+            SizeF ws = g.MeasureString("Welcome", welcomeFont);
+            DrawShadowText(g, "Welcome", welcomeFont, Color.White, (w - ws.Width) / 2f, boxY + 34);
+        }
+        else
+        {
+            int boxW = 216;
+            int boxH = 26;
+            int totalW = boxW + 6 + 26;
+            int x = (w - totalW) / 2;
+
+            var inputRect = new Rectangle(x, boxY, boxW, boxH);
+            using (var inputPath = RoundedRect(inputRect, 3))
+            {
+                using var bg = new SolidBrush(Color.White);
+                g.FillPath(bg, inputPath);
+                using var border = new Pen(highContrast ? Color.Yellow : Color.FromArgb(180, 90, 130, 170), 1.2f);
+                g.DrawPath(border, inputPath);
+            }
+
+            using (var btnPath = RoundedRect(submitRect, 4))
+            {
+                using var btnGrad = new LinearGradientBrush(
+                    submitRect,
+                    hoveredButton == 0 ? Color.FromArgb(165, 222, 255) : Color.FromArgb(120, 198, 255),
+                    hoveredButton == 0 ? Color.FromArgb(46, 132, 220) : Color.FromArgb(24, 102, 186),
+                    LinearGradientMode.Vertical);
+                g.FillPath(btnGrad, btnPath);
+                using var btnPen = new Pen(Color.FromArgb(215, 255, 255, 255), 1f);
+                g.DrawPath(btnPen, btnPath);
+            }
+            DrawRightArrow(g, submitRect, Color.White);
+
+            if (checkingPassword)
+            {
+                DrawSpinnerDots(g, w / 2f, boxY + boxH + 26, 10f, 2.0f);
+            }
+            else if (!string.IsNullOrEmpty(loginFeedback))
+            {
+                using var errFont = new Font("Segoe UI", largeText ? 11F : 9.5F, FontStyle.Regular);
+                SizeF es = g.MeasureString(loginFeedback, errFont);
+                DrawShadowText(g, loginFeedback, errFont, Color.White, (w - es.Width) / 2f, boxY + boxH + 12);
+            }
+        }
+
+        // Bottom-center Windows 7 logo text
+        using (var brandFont = new Font("Segoe UI", 16F, FontStyle.Regular))
+        {
+            const string brand = "Windows 7";
+            SizeF bs = g.MeasureString(brand, brandFont);
+            float bx = (w - bs.Width) / 2f + 12;
+            float by = h - 54;
+
+            int fx0 = (int)(bx - 28);
+            int fy0 = (int)(by + 5);
+            g.FillRectangle(Brushes.OrangeRed, fx0, fy0, 9, 9);
+            g.FillRectangle(Brushes.YellowGreen, fx0 + 11, fy0, 9, 9);
+            g.FillRectangle(Brushes.DeepSkyBlue, fx0, fy0 + 11, 9, 9);
+            g.FillRectangle(Brushes.Gold, fx0 + 11, fy0 + 11, 9, 9);
+
+            DrawShadowText(g, brand, brandFont, Color.White, bx, by);
+        }
+
+        // Bottom-left Aero Ease of Access button (reactive)
+        using (var ep = RoundedRect(easeBtnRect, 4))
+        using (var eb = new LinearGradientBrush(
+            easeBtnRect,
+            hoveredButton == 2 || flyout == ActiveFlyout.EaseOfAccess
+                ? Color.FromArgb(225, 130, 198, 255)
+                : Color.FromArgb(205, 86, 162, 232),
+            Color.FromArgb(215, 22, 82, 152),
+            LinearGradientMode.Vertical))
+        {
+            g.FillPath(eb, ep);
+            var sheenRect = new Rectangle(easeBtnRect.X + 1, easeBtnRect.Y + 1, easeBtnRect.Width - 2, easeBtnRect.Height / 2);
+            using (var sp2 = RoundedRect(sheenRect, 3))
+            using (var sb2 = new LinearGradientBrush(sheenRect, Color.FromArgb(135, 255, 255, 255), Color.FromArgb(25, 255, 255, 255), LinearGradientMode.Vertical))
+                g.FillPath(sb2, sp2);
+
+            using var p = new Pen(Color.FromArgb(215, 255, 255, 255), 1f);
+            g.DrawPath(p, ep);
+            float ecx = easeBtnRect.X + easeBtnRect.Width / 2f;
+            float ecy = easeBtnRect.Y + easeBtnRect.Height / 2f;
+            if (!TryDrawNativeIcon(g, "\uE776", ecx + 0.6f, ecy + 0.8f, 16f, Color.FromArgb(115, 0, 0, 0), preferFluent: false) ||
+                !TryDrawNativeIcon(g, "\uE776", ecx, ecy, 16f, Color.White, preferFluent: false))
+            {
+                DrawWin7EaseIcon(g, ecx, ecy);
+            }
+        }
+
+        // Bottom-right Aero red Shut down split button (reactive)
+        using (var sp = RoundedRect(powerBtnRect, 4))
+        using (var sb = new LinearGradientBrush(
+            powerBtnRect,
+            hoveredButton == 3 || flyout == ActiveFlyout.Power
+                ? Color.FromArgb(248, 246, 118, 98)
+                : Color.FromArgb(242, 226, 84, 70),
+            Color.FromArgb(245, 146, 20, 14),
+            LinearGradientMode.Vertical))
+        {
+            g.FillPath(sb, sp);
+            var sheenRect = new Rectangle(powerBtnRect.X + 1, powerBtnRect.Y + 1, powerBtnRect.Width - 2, powerBtnRect.Height / 2);
+            using (var sp2 = RoundedRect(sheenRect, 3))
+            using (var sb2 = new LinearGradientBrush(sheenRect, Color.FromArgb(130, 255, 255, 255), Color.FromArgb(20, 255, 255, 255), LinearGradientMode.Vertical))
+                g.FillPath(sb2, sp2);
+
+            using var p = new Pen(Color.FromArgb(220, 255, 255, 255), 1f);
+            g.DrawPath(p, sp);
+
+            float pcx = powerBtnRect.X + 16f;
+            float pcy = powerBtnRect.Y + powerBtnRect.Height / 2f;
+            if (!TryDrawNativeIcon(g, "\uE7E8", pcx + 0.6f, pcy + 0.8f, 14f, Color.FromArgb(115, 0, 0, 0), preferFluent: false) ||
+                !TryDrawNativeIcon(g, "\uE7E8", pcx, pcy, 14f, Color.White, preferFluent: false))
+            {
+                DrawPowerGlyph(g, pcx + 0.5f, pcy + 0.7f, 5.8f, Color.FromArgb(115, 0, 0, 0), 1.6f, roundedCap: true);
+                DrawPowerGlyph(g, pcx, pcy, 5.8f, Color.White, 1.6f, roundedCap: true);
+            }
+
+            using var divDark = new Pen(Color.FromArgb(120, 80, 10, 8), 1f);
+            using var divLight = new Pen(Color.FromArgb(145, 255, 255, 255), 1f);
+            g.DrawLine(divDark, powerBtnRect.X + 31, powerBtnRect.Y + 2, powerBtnRect.X + 31, powerBtnRect.Bottom - 2);
+            g.DrawLine(divLight, powerBtnRect.X + 32, powerBtnRect.Y + 2, powerBtnRect.X + 32, powerBtnRect.Bottom - 2);
+
+            g.FillPolygon(Brushes.White, new PointF[]
+            {
+                new(powerBtnRect.X + 37.5f, powerBtnRect.Y + 11.5f),
+                new(powerBtnRect.X + 44.5f, powerBtnRect.Y + 11.5f),
+                new(powerBtnRect.X + 41.0f, powerBtnRect.Y + 16.0f)
+            });
+        }
+    }
+
+    private static readonly string? FluentIconFontName = DetectInstalledFont("Segoe Fluent Icons");
+    private static readonly string? Mdl2IconFontName = DetectInstalledFont("Segoe MDL2 Assets");
+
+    private static string? DetectInstalledFont(string familyName)
+    {
         try
         {
-            pathBox.Text = path;
-            if (fullSelfMode && Directory.Exists(path))
+            using var fonts = new InstalledFontCollection();
+            foreach (var fam in fonts.Families)
             {
-                var dirInfo = new DirectoryInfo(path);
-                foreach (var d in dirInfo.GetDirectories().OrderBy(x => x.Name))
-                {
-                    var li = new ListViewItem([d.Name, "File folder", "", d.LastWriteTime.ToString("yyyy-MM-dd HH:mm")]);
-                    list.Items.Add(li);
-                }
-
-                foreach (var f in dirInfo.GetFiles().OrderBy(x => x.Name))
-                {
-                    var li = new ListViewItem([
-                        f.Name,
-                        string.IsNullOrEmpty(f.Extension) ? "File" : f.Extension.TrimStart('.').ToUpperInvariant() + " File",
-                        FormatSize(f.Length),
-                        f.LastWriteTime.ToString("yyyy-MM-dd HH:mm")
-                    ]);
-                    list.Items.Add(li);
-                }
-
-                statusLabel.Text = $"{list.Items.Count} items";
-                return;
+                if (string.Equals(fam.Name, familyName, StringComparison.OrdinalIgnoreCase))
+                    return fam.Name;
             }
-
-            var entries = DummyFileEngine.BuildEntries(device);
-            foreach (var entry in entries)
-            {
-                var li = new ListViewItem([
-                    entry.Name,
-                    entry.Category,
-                    entry.IsFolder ? "" : FormatSize(entry.SizeBytes),
-                    entry.Modified.ToString("yyyy-MM-dd HH:mm")
-                ])
-                {
-                    Tag = entry
-                };
-                list.Items.Add(li);
-            }
-
-            statusLabel.Text = $"{entries.Count} items • {device.IP}";
         }
-        catch (Exception ex)
+        catch { }
+        return null;
+    }
+
+    private static bool TryDrawNativeIcon(Graphics g, string glyph, float cx, float cy, float pixelSize, Color color, bool preferFluent)
+    {
+        string? family = preferFluent
+            ? (FluentIconFontName ?? Mdl2IconFontName)
+            : (Mdl2IconFontName ?? FluentIconFontName);
+
+        if (family is null)
+            return false;
+
+        var prevHint = g.TextRenderingHint;
+        try
         {
-            statusLabel.Text = $"Unable to read directory: {ex.Message}";
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            using var font = new Font(family, pixelSize, FontStyle.Regular, GraphicsUnit.Pixel);
+            using var brush = new SolidBrush(color);
+            using var sf = (StringFormat)StringFormat.GenericTypographic.Clone();
+            sf.Alignment = StringAlignment.Center;
+            sf.LineAlignment = StringAlignment.Center;
+            sf.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
+            var box = new RectangleF(cx - pixelSize, cy - pixelSize, pixelSize * 2f, pixelSize * 2f);
+            g.DrawString(glyph, font, brush, box, sf);
+            return true;
+        }
+        catch
+        {
+            return false;
         }
         finally
         {
-            list.EndUpdate();
+            g.TextRenderingHint = prevHint;
         }
     }
 
-    private static string FormatSize(long bytes)
+    private static void DrawWin7EaseIcon(Graphics g, float cx, float cy)
     {
-        if (bytes >= 1_048_576) return $"{bytes / 1_048_576.0:0.0} MB";
-        if (bytes >= 1024) return $"{bytes / 1024.0:0.0} KB";
-        return $"{bytes} B";
+        using var shadow = new Pen(Color.FromArgb(105, 0, 0, 0), 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        using var pen = new Pen(Color.White, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        float r = 6.2f;
+        g.DrawArc(shadow, cx - r + 0.5f, cy - r + 0.8f, r * 2f, r * 2f, 200, 130);
+        g.DrawArc(shadow, cx - r + 0.5f, cy - r + 0.8f, r * 2f, r * 2f, 20, 130);
+        g.DrawArc(pen, cx - r, cy - r, r * 2f, r * 2f, 200, 130);
+        g.DrawArc(pen, cx - r, cy - r, r * 2f, r * 2f, 20, 130);
+        using var dot = new SolidBrush(Color.White);
+        g.FillEllipse(dot, cx - 1.6f, cy - 1.6f, 3.2f, 3.2f);
+    }
+
+    private void DrawModernBottomRightIcons(Graphics g, bool isWin11)
+    {
+        DrawIconHoverBg(g, netBtnRect, hoveredButton == 1 || flyout == ActiveFlyout.Network, isWin11);
+        DrawIconHoverBg(g, easeBtnRect, hoveredButton == 2 || flyout == ActiveFlyout.EaseOfAccess, isWin11);
+        DrawIconHoverBg(g, powerBtnRect, hoveredButton == 3 || flyout == ActiveFlyout.Power, isWin11);
+
+        Color iconColor = Color.FromArgb(245, 255, 255, 255);
+        Color shadowColor = Color.FromArgb(95, 0, 0, 0);
+        float pxSize = 20f;
+
+        // 1. Network icon (real Windows 11 Wi-Fi \uE701 / Windows 10 Ethernet \uE839 / Airplane \uE709)
+        float nx = netBtnRect.X + netBtnRect.Width / 2f;
+        float ny = netBtnRect.Y + netBtnRect.Height / 2f;
+        string netGlyph = airplaneMode ? "\uE709" : (isWin11 ? "\uE701" : "\uE839");
+        if (!TryDrawNativeIcon(g, netGlyph, nx + 0.8f, ny + 1.0f, pxSize, shadowColor, isWin11) ||
+            !TryDrawNativeIcon(g, netGlyph, nx, ny, pxSize, iconColor, isWin11))
+        {
+            using var pen = new Pen(iconColor, 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            if (airplaneMode)
+                DrawAirplaneIcon(g, pen, nx, ny);
+            else
+            {
+                g.DrawEllipse(pen, nx - 8f, ny - 8f, 16f, 16f);
+                g.DrawEllipse(pen, nx - 4f, ny - 8f, 8f, 16f);
+                g.DrawLine(pen, nx - 8f, ny, nx + 8f, ny);
+            }
+        }
+
+        // 2. Ease of Access / Accessibility icon (real Windows \uE776)
+        float ex = easeBtnRect.X + easeBtnRect.Width / 2f;
+        float ey = easeBtnRect.Y + easeBtnRect.Height / 2f;
+        if (!TryDrawNativeIcon(g, "\uE776", ex + 0.8f, ey + 1.0f, pxSize, shadowColor, isWin11) ||
+            !TryDrawNativeIcon(g, "\uE776", ex, ey, pxSize, iconColor, isWin11))
+        {
+            using var pen = new Pen(iconColor, 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawEllipse(pen, ex - 8.5f, ey - 8.5f, 17f, 17f);
+            using var headBrush = new SolidBrush(iconColor);
+            g.FillEllipse(headBrush, ex - 1.5f, ey - 5.8f, 3.0f, 3.0f);
+            g.DrawLine(pen, ex - 4.4f, ey - 1.4f, ex + 4.4f, ey - 1.4f);
+            g.DrawLine(pen, ex, ey - 1.4f, ex, ey + 2.2f);
+            g.DrawLine(pen, ex, ey + 2.2f, ex - 2.6f, ey + 5.6f);
+            g.DrawLine(pen, ex, ey + 2.2f, ex + 2.6f, ey + 5.6f);
+        }
+
+        // 3. Power icon (real Windows \uE7E8)
+        float px = powerBtnRect.X + powerBtnRect.Width / 2f;
+        float py = powerBtnRect.Y + powerBtnRect.Height / 2f;
+        if (!TryDrawNativeIcon(g, "\uE7E8", px + 0.8f, py + 1.0f, pxSize, shadowColor, isWin11) ||
+            !TryDrawNativeIcon(g, "\uE7E8", px, py, pxSize, iconColor, isWin11))
+        {
+            DrawPowerGlyph(g, px, py, 7.8f, iconColor, 1.55f, roundedCap: isWin11);
+        }
+    }
+
+    private static void DrawIconHoverBg(Graphics g, Rectangle rect, bool active, bool rounded)
+    {
+        if (!active || rect.IsEmpty)
+            return;
+
+        using var br = new SolidBrush(Color.FromArgb(65, 255, 255, 255));
+        if (rounded)
+        {
+            using var p = RoundedRect(rect, 5);
+            g.FillPath(br, p);
+        }
+        else
+        {
+            g.FillRectangle(br, rect);
+        }
+    }
+
+    private void PaintFlyout(Graphics g)
+    {
+        if (flyoutRect.IsEmpty)
+            return;
+
+        bool isWin7 = winVersion == "Windows 7";
+        bool isWin11 = winVersion == "Windows 11";
+        int radius = isWin11 ? 8 : (isWin7 ? 3 : 0);
+
+        var shadowRect = new Rectangle(flyoutRect.X + 2, flyoutRect.Y + 4, flyoutRect.Width, flyoutRect.Height);
+        using (var sp = RoundedRect(shadowRect, radius))
+        using (var sb = new SolidBrush(Color.FromArgb(isWin7 ? 75 : 100, 0, 0, 0)))
+            g.FillPath(sb, sp);
+
+        using var path = RoundedRect(flyoutRect, radius);
+        using (var bg = new SolidBrush(isWin7
+            ? Color.FromArgb(250, 245, 246, 248)
+            : (isWin11 ? Color.FromArgb(244, 34, 37, 42) : Color.FromArgb(244, 28, 30, 34))))
+            g.FillPath(bg, path);
+
+        using (var border = new Pen(isWin7
+            ? Color.FromArgb(255, 148, 152, 158)
+            : Color.FromArgb(isWin11 ? 72 : 55, 255, 255, 255), 1f))
+            g.DrawPath(border, path);
+
+        if (isWin7)
+        {
+            using var gutter = new Pen(Color.FromArgb(255, 224, 226, 230), 1f);
+            g.DrawLine(gutter, flyoutRect.X + 34, flyoutRect.Y + 4, flyoutRect.X + 34, flyoutRect.Bottom - 4);
+        }
+
+        Color textColor = isWin7 ? Color.FromArgb(24, 28, 34) : Color.White;
+        Color subTextColor = isWin7 ? Color.FromArgb(88, 96, 108) : Color.FromArgb(180, 206, 224);
+
+        if (flyout == ActiveFlyout.Network)
+        {
+            using var titleFont = new Font("Segoe UI Semibold", 9.5F);
+            using var subFont = new Font("Segoe UI", 8.5F);
+            using var fg = new SolidBrush(textColor);
+            using var muted = new SolidBrush(subTextColor);
+
+            DrawFlyoutIcon(g, airplaneMode ? "airplane" : "network", flyoutRect.X + 21, flyoutRect.Y + 26, winVersion);
+
+            g.DrawString(
+                airplaneMode ? "No internet connection" : "Ethernet0  •  Connected",
+                titleFont, fg, flyoutRect.X + 40, flyoutRect.Y + 12);
+            g.DrawString(
+                $"IPv4: {device.IP}  •  Secured",
+                subFont, muted, flyoutRect.X + 40, flyoutRect.Y + 32);
+
+            using var sep = new Pen(isWin7 ? Color.FromArgb(215, 218, 222) : Color.FromArgb(45, 255, 255, 255), 1f);
+            g.DrawLine(sep, flyoutRect.X + 10, flyoutRect.Y + 58, flyoutRect.Right - 10, flyoutRect.Y + 58);
+        }
+
+        using var itemFont = new Font("Segoe UI", 9.5F, FontStyle.Regular);
+        using var itemBrush = new SolidBrush(textColor);
+        using var sf = new StringFormat { LineAlignment = StringAlignment.Center };
+
+        for (int i = 0; i < flyoutItems.Count; i++)
+        {
+            var item = flyoutItems[i];
+            if (hoveredFlyoutIndex == i)
+            {
+                int hovRadius = isWin11 ? 5 : (isWin7 ? 2 : 0);
+                using var ip = RoundedRect(item.Bounds, hovRadius);
+                using var hov = new SolidBrush(isWin7
+                    ? Color.FromArgb(255, 214, 235, 255)
+                    : Color.FromArgb(52, 255, 255, 255));
+                g.FillPath(hov, ip);
+                if (isWin7)
+                {
+                    using var hb = new Pen(Color.FromArgb(255, 125, 162, 206), 1f);
+                    g.DrawPath(hb, ip);
+                }
+            }
+
+            float iconCx = item.Bounds.X + 16;
+            float iconCy = item.Bounds.Y + item.Bounds.Height / 2f;
+            DrawFlyoutIcon(g, item.IconKind, iconCx, iconCy, winVersion);
+
+            int rightReserve = item.ToggleState.HasValue ? 46 : 8;
+            var textRect = new Rectangle(
+                item.Bounds.X + 36,
+                item.Bounds.Y,
+                item.Bounds.Width - 36 - rightReserve,
+                item.Bounds.Height);
+            g.DrawString(item.Label, itemFont, itemBrush, textRect, sf);
+
+            if (item.ToggleState.HasValue)
+            {
+                DrawMiniToggle(g, item.Bounds.Right - 40, item.Bounds.Y + (item.Bounds.Height - 16) / 2, 32, 16, item.ToggleState.Value, isWin7);
+            }
+        }
+    }
+
+    private static void DrawMiniToggle(Graphics g, int x, int y, int w, int h, bool on, bool lightTheme = false)
+    {
+        var rect = new Rectangle(x, y, w, h);
+        using var pill = RoundedRect(rect, h / 2);
+        using (var bg = new SolidBrush(on
+            ? Color.FromArgb(0, 120, 215)
+            : (lightTheme ? Color.FromArgb(182, 188, 196) : Color.FromArgb(88, 94, 104))))
+            g.FillPath(bg, pill);
+        using (var border = new Pen(lightTheme ? Color.FromArgb(140, 90, 98, 108) : Color.FromArgb(140, 255, 255, 255), 1f))
+            g.DrawPath(border, pill);
+
+        int knob = h - 4;
+        int kx = on ? x + w - knob - 2 : x + 2;
+        using var kb = new SolidBrush(Color.White);
+        g.FillEllipse(kb, kx, y + 2, knob, knob);
+    }
+
+    private static void DrawAirplaneIcon(Graphics g, Pen pen, float cx, float cy)
+    {
+        g.DrawLine(pen, cx - 7f, cy, cx + 7f, cy);
+        g.DrawLine(pen, cx - 1f, cy - 6.2f, cx + 2.2f, cy);
+        g.DrawLine(pen, cx - 1f, cy + 6.2f, cx + 2.2f, cy);
+        g.DrawLine(pen, cx - 6.2f, cy - 3.0f, cx - 4.0f, cy);
+        g.DrawLine(pen, cx - 6.2f, cy + 3.0f, cx - 4.0f, cy);
+    }
+
+    private static void DrawFlyoutIcon(Graphics g, string kind, float cx, float cy, string osVersion)
+    {
+        bool isWin7 = osVersion == "Windows 7";
+        bool isWin11 = osVersion == "Windows 11";
+        Color baseColor = isWin7 ? Color.FromArgb(44, 58, 76) : Color.FromArgb(245, 255, 255, 255);
+
+        Color iconColor = kind switch
+        {
+            "sleep" when isWin7 => Color.FromArgb(206, 134, 16),
+            "shutdown" when isWin7 => Color.FromArgb(200, 38, 30),
+            "restart" when isWin7 => Color.FromArgb(36, 134, 58),
+            _ => baseColor
+        };
+
+        // High contrast icon: U+E7A1 does not exist in Windows 10's Segoe MDL2 Assets,
+        // so always draw the crisp half-filled Windows Contrast circle directly (zero boxes on any OS).
+        if (kind == "contrast")
+        {
+            float r = 6.4f;
+            using var cPen = new Pen(iconColor, 1.5f);
+            using var cBrush = new SolidBrush(iconColor);
+            g.DrawEllipse(cPen, cx - r, cy - r, r * 2f, r * 2f);
+            g.FillPie(cBrush, cx - r, cy - r, r * 2f, r * 2f, -90, 180);
+            return;
+        }
+
+        string glyph = kind switch
+        {
+            "sleep" => "\uE708",      // QuietHours (verified in Segoe MDL2 Assets & Segoe Fluent Icons)
+            "shutdown" => "\uE7E8",   // PowerButton (verified in Segoe MDL2 Assets & Segoe Fluent Icons)
+            "restart" => "\uE777",    // UpdateRestore (verified in Segoe MDL2 Assets & Segoe Fluent Icons)
+            "largetext" => "\uE8E8",  // FontIncrease (verified in Segoe MDL2 Assets & Segoe Fluent Icons)
+            "airplane" => "\uE709",   // Airplane (verified in Segoe MDL2 Assets & Segoe Fluent Icons)
+            _ => isWin11 ? "\uE701" : "\uE839" // Wifi / Ethernet (verified in both fonts)
+        };
+
+        // 16px is Microsoft's recommended crisp pixel size for Segoe Fluent Icons & Segoe MDL2 Assets
+        if (TryDrawNativeIcon(g, glyph, cx, cy, 16f, iconColor, preferFluent: isWin11))
+            return;
+
+        // Clean vector fallback only if neither Segoe Fluent Icons nor Segoe MDL2 Assets is installed
+        float stroke = isWin11 ? 1.55f : (isWin7 ? 1.65f : 1.45f);
+        using var pen = new Pen(iconColor, stroke)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+            LineJoin = LineJoin.Round
+        };
+
+        switch (kind)
+        {
+            case "sleep":
+            {
+                using var moon = new GraphicsPath();
+                moon.AddArc(cx - 6.4f, cy - 6.4f, 12.8f, 12.8f, 20, 250);
+                moon.AddBezier(cx, cy - 6.4f, cx - 2.2f, cy - 1.0f, cx + 0.6f, cy + 2.8f, cx + 6.0f, cy + 2.2f);
+                moon.CloseFigure();
+                g.DrawPath(pen, moon);
+                break;
+            }
+            case "shutdown":
+                DrawPowerGlyph(g, cx, cy, 6.3f, iconColor, stroke, roundedCap: true);
+                break;
+            case "restart":
+            {
+                float r = 6.2f;
+                g.DrawArc(pen, cx - r, cy - r, r * 2f, r * 2f, -30, 300);
+                float tipX = cx + 0.8f;
+                float tipY = cy - r;
+                g.DrawLines(pen, new PointF[] { new(tipX - 3.0f, tipY - 2.6f), new(tipX, tipY), new(tipX - 3.0f, tipY + 2.6f) });
+                break;
+            }
+            case "contrast":
+                g.DrawEllipse(pen, cx - 6.4f, cy - 6.4f, 12.8f, 12.8f);
+                using (var br = new SolidBrush(iconColor))
+                    g.FillPie(br, cx - 6.4f, cy - 6.4f, 12.8f, 12.8f, -90, 180);
+                break;
+            case "largetext":
+                using (var f = new Font("Segoe UI Semibold", 8.8F))
+                using (var br = new SolidBrush(iconColor))
+                    g.DrawString("A+", f, br, cx - 8.2f, cy - 7.2f);
+                break;
+            case "airplane":
+                DrawAirplaneIcon(g, pen, cx, cy);
+                break;
+            default:
+                g.DrawEllipse(pen, cx - 6.5f, cy - 6.5f, 13f, 13f);
+                g.DrawEllipse(pen, cx - 3.2f, cy - 6.5f, 6.4f, 13f);
+                g.DrawLine(pen, cx - 6.5f, cy, cx + 6.5f, cy);
+                break;
+        }
+    }
+
+    private static void DrawUserAvatarCircle(Graphics g, int x, int y, int size, Color fill)
+    {
+        using (var bg = new SolidBrush(fill))
+            g.FillEllipse(bg, x, y, size, size);
+
+        using var pen = new Pen(Color.White, 3.2f);
+        float head = size * 0.30f;
+        float hx = x + (size - head) / 2f;
+        float hy = y + size * 0.21f;
+        g.DrawEllipse(pen, hx, hy, head, head);
+
+        float bodyW = size * 0.56f;
+        float bodyH = size * 0.44f;
+        float bx = x + (size - bodyW) / 2f;
+        float by = y + size * 0.56f;
+        g.DrawArc(pen, bx, by, bodyW, bodyH, 188, 164);
+    }
+
+    private static void DrawShadowText(Graphics g, string text, Font font, Color color, float x, float y)
+    {
+        using var shadow = new SolidBrush(Color.FromArgb(135, 0, 0, 0));
+        using var fg = new SolidBrush(color);
+        g.DrawString(text, font, shadow, x + 1.2f, y + 1.5f);
+        g.DrawString(text, font, fg, x, y);
+    }
+
+    private static void DrawRightArrow(Graphics g, Rectangle rect, Color color)
+    {
+        float cx = rect.X + rect.Width / 2f;
+        float cy = rect.Y + rect.Height / 2f;
+        if (TryDrawNativeIcon(g, "\uE72A", cx, cy, 16f, color, preferFluent: true))
+            return;
+
+        using var pen = new Pen(color, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        g.DrawLine(pen, cx - 6f, cy, cx + 5f, cy);
+        g.DrawLines(pen, new PointF[] { new(cx + 1f, cy - 4f), new(cx + 6f, cy), new(cx + 1f, cy + 4f) });
+    }
+
+    private static void DrawPowerGlyph(Graphics g, float cx, float cy, float r, Color color, float strokeWidth = 1.6f, bool roundedCap = true)
+    {
+        using var pen = new Pen(color, strokeWidth)
+        {
+            StartCap = roundedCap ? LineCap.Round : LineCap.Flat,
+            EndCap = roundedCap ? LineCap.Round : LineCap.Flat
+        };
+        g.DrawArc(pen, cx - r, cy - r, r * 2f, r * 2f, -55, 290);
+        g.DrawLine(pen, cx, cy - r - 1.2f, cx, cy - 0.6f);
+    }
+
+    private static GraphicsPath RoundedRect(Rectangle rect, int radius)
+    {
+        var path = new GraphicsPath();
+        if (rect.Width <= 0 || rect.Height <= 0)
+            return path;
+
+        int maxR = Math.Min(rect.Width, rect.Height) / 2;
+        int r = Math.Min(radius, maxR);
+        if (r <= 0)
+        {
+            path.AddRectangle(rect);
+            return path;
+        }
+
+        int d = r * 2;
+        path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+        path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
+        path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+        path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+}
+internal static class DummyFileEngine
+{
+    public sealed record DummyEntry(string Name, DateTime Modified, string TypeLabel, string SizeLabel, string IconKey, bool IsFolder);
+
+    private static readonly string[] AllFolderTopics =
+    [
+        "Invoices", "Contracts", "Blueprints", "Payroll", "Telemetry",
+        "Inventory", "Proposals", "Schematics", "Syllabus", "Compliance",
+        "Onboarding", "Wireframes", "Logistics", "Forecasts", "Catalogs",
+        "Warranties", "Rosters", "Dispatches", "Ledgers", "Brochures",
+        "Firmware", "Policies", "Timesheets", "Shipments", "Archives",
+        "Receipts", "Statements", "Templates", "Scans", "Backups"
+    ];
+
+    // Disjoint file topics so e.g. "Budget" never repeats on two different PCs
+    private static readonly string[] UniqueTopics =
+    [
+        "Budget", "Invoice", "Contract", "Payroll", "Blueprint", "Itinerary",
+        "Telemetry", "LabNotes", "Inventory", "Proposal", "Schematic", "Syllabus",
+        "TaxReturn", "Compliance", "Onboarding", "Wireframe", "Logistics", "Forecast",
+        "Minutes", "Catalog", "Receipt", "Warranty", "Audit", "Roster",
+        "Dispatch", "Ledger", "Brochure", "Firmware", "Policy", "Timesheet",
+        "Manifest", "Shipment", "Quotation", "Checklist", "Handover", "Briefing",
+        "Voucher", "Calibration", "Schedule", "Benchmark", "Roadmap", "Release"
+    ];
+
+    // Distinct non-repeating extension profiles so each PC has a noticeably different mix of file types
+    private static readonly (string Ext, string TypeLabel, int MinKb, int MaxKb)[][] ExtensionProfiles =
+    [
+        [("png", "PNG File", 120, 2800), ("xlsx", "Microsoft Excel Worksheet", 24, 620), ("pdf", "PDF Document", 90, 3200), ("csv", "Comma Separated Values", 8, 340)],
+        [("png", "PNG File", 140, 3100), ("pptx", "Microsoft PowerPoint Presentation", 420, 6400), ("docx", "Microsoft Word Document", 35, 950), ("md", "Markdown Document", 4, 85)],
+        [("png", "PNG File", 95, 2200), ("json", "JSON File", 6, 480), ("log", "Text Log File", 12, 1400), ("zip", "Compressed (zipped) Folder", 650, 18500)],
+        [("png", "PNG File", 180, 3600), ("mp4", "MP4 Video File", 2400, 48000), ("jpg", "JPEG Image", 190, 2900), ("txt", "Text Document", 3, 180)],
+        [("png", "PNG File", 110, 2400), ("xml", "XML Document", 10, 520), ("mp3", "MP3 Audio File", 1200, 9800), ("pdf", "PDF Document", 80, 2900)],
+        [("png", "PNG File", 160, 2700), ("csv", "Comma Separated Values", 14, 760), ("zip", "Compressed (zipped) Folder", 900, 24000), ("docx", "Microsoft Word Document", 28, 740)],
+        [("png", "PNG File", 130, 3300), ("md", "Markdown Document", 5, 110), ("json", "JSON File", 9, 390), ("pptx", "Microsoft PowerPoint Presentation", 510, 7200)],
+        [("png", "PNG File", 150, 2600), ("log", "Text Log File", 18, 2100), ("xml", "XML Document", 15, 680), ("xlsx", "Microsoft Excel Worksheet", 32, 880)]
+    ];
+
+    private static readonly string[] PngPrefixes =
+    [
+        "IMG", "Screenshot", "capture", "scan", "diagram", "mockup", "frame",
+        "preview", "export", "snapshot", "board", "layout", "chart", "render",
+        "clip", "badge", "slide", "proof", "draft_img", "wire"
+    ];
+
+    public static List<DummyEntry> BuildEntries(Device device)
+    {
+        var allDevices = Store.Load();
+        string targetKey = DeviceKey(device);
+
+        // Compute deterministic slot index across all saved PCs so topics and types don't repeat across PCs
+        int slot = 0;
+        var sortedKeys = allDevices
+            .Select(DeviceKey)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        int idx = sortedKeys.FindIndex(k => k.Equals(targetKey, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0)
+        {
+            slot = idx;
+        }
+        else
+        {
+            byte[] h = SHA256.HashData(Encoding.UTF8.GetBytes(targetKey));
+            slot = Math.Abs(BitConverter.ToInt32(h, 0)) % UniqueTopics.Length;
+        }
+
+        // Partition topics into disjoint slices of 3 unique topics per PC
+        var myTopics = new List<string>();
+        int sliceSize = 3;
+        for (int i = 0; i < sliceSize; i++)
+        {
+            int tIdx = (slot * sliceSize + i) % UniqueTopics.Length;
+            myTopics.Add(UniqueTopics[tIdx]);
+        }
+
+        // Partition folder names disjointly (3 folders per PC)
+        var myFolders = new List<string>();
+        for (int i = 0; i < 3; i++)
+        {
+            int fIdx = (slot * 3 + i) % AllFolderTopics.Length;
+            myFolders.Add(AllFolderTopics[fIdx]);
+        }
+
+        var profile = ExtensionProfiles[slot % ExtensionProfiles.Length];
+
+        // Seed initial files from 28 days ago
+        DateTime today = DateTime.Today;
+        DateTime startDay = today.AddDays(-28);
+
+        var initRng = DeviceSeed.CreateRandom(device, $"dummy_fs_v2_{slot}");
+        var folders = new List<DummyEntry>();
+        for (int i = 0; i < myFolders.Count; i++)
+        {
+            DateTime dt = startDay.AddDays(initRng.Next(0, 12)).AddHours(initRng.Next(9, 18)).AddMinutes(initRng.Next(0, 60));
+            folders.Add(new DummyEntry(myFolders[i], dt, "File folder", "", "folder", true));
+        }
+
+        var files = new List<DummyEntry>();
+        var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        int initialCount = initRng.Next(8, 12);
+        for (int i = 0; i < initialCount; i++)
+        {
+            DateTime dt = startDay.AddDays(initRng.Next(0, 5)).AddHours(initRng.Next(8, 19)).AddMinutes(initRng.Next(0, 60));
+            files.Add(CreateFile(initRng, myTopics, profile, dt, usedNames, slot));
+        }
+
+        // Daily weekday simulation: every Mon-Fri (strictly skipping Saturday & Sunday),
+        // delete 1-2 files and add 2-3 fresh files dated on that weekday.
+        for (DateTime day = startDay.AddDays(1); day <= today; day = day.AddDays(1))
+        {
+            if (day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+                continue;
+
+            var dayRng = DeviceSeed.CreateRandom(device, $"day_{day:yyyy-MM-dd}_s{slot}");
+
+            int toDelete = dayRng.Next(1, 3); // 1 or 2 files removed
+            for (int d = 0; d < toDelete && files.Count > 7; d++)
+            {
+                int removeIdx = dayRng.Next(files.Count);
+                usedNames.Remove(files[removeIdx].Name);
+                files.RemoveAt(removeIdx);
+            }
+
+            int toAdd = dayRng.Next(2, 4); // 2 or 3 files added
+            for (int a = 0; a < toAdd; a++)
+            {
+                DateTime stamp = day.AddHours(dayRng.Next(8, 19)).AddMinutes(dayRng.Next(0, 60));
+                files.Add(CreateFile(dayRng, myTopics, profile, stamp, usedNames, slot));
+            }
+
+            // Keep folder cleanly bounded while preserving newest daily additions
+            while (files.Count > 22)
+            {
+                int oldestIdx = 0;
+                for (int k = 1; k < files.Count; k++)
+                {
+                    if (files[k].Modified < files[oldestIdx].Modified)
+                        oldestIdx = k;
+                }
+                usedNames.Remove(files[oldestIdx].Name);
+                files.RemoveAt(oldestIdx);
+            }
+        }
+
+        files.Sort((a, b) => b.Modified.CompareTo(a.Modified));
+
+        var result = new List<DummyEntry>(folders.Count + files.Count);
+        result.AddRange(folders);
+        result.AddRange(files);
+        return result;
+    }
+
+    private static DummyEntry CreateFile(
+        Random rng,
+        List<string> topics,
+        (string Ext, string TypeLabel, int MinKb, int MaxKb)[] profile,
+        DateTime stamp,
+        HashSet<string> usedNames,
+        int slot)
+    {
+        var spec = profile[rng.Next(profile.Length)];
+        string name;
+
+        if (spec.Ext == "png")
+        {
+            // Random PNG names (icon symbol only, never real image thumbnails)
+            string prefix = PngPrefixes[(slot * 3 + rng.Next(PngPrefixes.Length)) % PngPrefixes.Length];
+            int style = rng.Next(3);
+            name = style switch
+            {
+                0 => $"{prefix}_{stamp:yyyyMMdd}_{rng.Next(100, 999)}.png",
+                1 => $"{prefix}_{rng.Next(1000, 9999)}.png",
+                _ => $"{topics[rng.Next(topics.Count)].ToLowerInvariant()}_{rng.Next(10, 999)}.png"
+            };
+            while (!usedNames.Add(name))
+                name = $"{prefix}_{rng.Next(10000, 99999)}.png";
+        }
+        else
+        {
+            string topic = topics[rng.Next(topics.Count)];
+            int num = rng.Next(100, 9999);
+            name = rng.Next(3) == 0
+                ? $"{topic}_{stamp:MMMdd}_{num}.{spec.Ext}"
+                : $"{topic}_{num}.{spec.Ext}";
+            while (!usedNames.Add(name))
+                name = $"{topic}_{rng.Next(10000, 99999)}.{spec.Ext}";
+        }
+
+        int sizeKb = rng.Next(spec.MinKb, spec.MaxKb + 1);
+        string sizeText = sizeKb >= 1024
+            ? $"{sizeKb / 1024.0:0.0} MB"
+            : $"{sizeKb:N0} KB";
+
+        return new DummyEntry(name, stamp, spec.TypeLabel, sizeText, spec.Ext, false);
+    }
+
+    private static string DeviceKey(Device d) =>
+        $"{d.IP}|{d.UserPC}|{d.Tag}|{d.OS}";
+}
+
+internal sealed class FileManagerWindow : Form
+{
+    private readonly System.Windows.Forms.Timer? errorTimer;
+    private readonly ListView fileList = new();
+    private readonly TextBox pathBox = new();
+    private readonly ToolStripStatusLabel statusLabel = new();
+    private readonly Stack<string> history = new();
+    private readonly bool fullSelfMode;
+    private string currentDir = "";
+
+    public FileManagerWindow(Device device, string titlePrefix)
+    {
+        fullSelfMode = device.SelfDesktop && device.FullSelf;
+
+        string user = fullSelfMode ? Environment.UserName : DeviceSeed.ExtractUser(device);
+        string initialPath = fullSelfMode
+            ? (titlePrefix == "Web File..."
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
+                : Environment.GetFolderPath(Environment.SpecialFolder.Desktop))
+            : (titlePrefix == "Web File..."
+                ? $@"C:\Users\{user}\Downloads"
+                : $@"C:\Users\{user}\Desktop");
+
+        UI.Style(
+            this,
+            fullSelfMode
+                ? $"{titlePrefix} — {Environment.MachineName} (Local Full Self)"
+                : $"{titlePrefix} — {device.IP} ({device.UserPC})",
+            920,
+            570);
+
+        Icon = VisualAssets.FileManagerIcon;
+
+        var topBar = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 38,
+            Padding = new Padding(8, 6, 8, 6),
+            BackColor = SystemColors.Control
+        };
+
+        var backBtn = new Button { Text = "←", Width = 30, Dock = DockStyle.Left };
+        var upBtn = new Button { Text = "↑", Width = 30, Dock = DockStyle.Left };
+        var refreshBtn = new Button { Text = "Refresh", Width = 68, Dock = DockStyle.Right };
+
+        pathBox.Dock = DockStyle.Fill;
+        pathBox.Text = initialPath;
+        pathBox.ReadOnly = !fullSelfMode;
+        pathBox.BackColor = Color.White;
+
+        topBar.Controls.Add(pathBox);
+        topBar.Controls.Add(refreshBtn);
+        topBar.Controls.Add(upBtn);
+        topBar.Controls.Add(backBtn);
+
+        var split = new SplitContainer
+        {
+            Dock = DockStyle.Fill,
+            SplitterDistance = 195,
+            FixedPanel = FixedPanel.Panel1
+        };
+
+        var navTree = new TreeView
+        {
+            Dock = DockStyle.Fill,
+            BorderStyle = BorderStyle.FixedSingle,
+            ImageList = VisualAssets.FileIcons,
+            ImageKey = "folder",
+            SelectedImageKey = "folder"
+        };
+
+        var quickAccess = new TreeNode("Quick access", 0, 0);
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        quickAccess.Nodes.Add(new TreeNode("Desktop", 0, 0) { Tag = Environment.GetFolderPath(Environment.SpecialFolder.Desktop) });
+        quickAccess.Nodes.Add(new TreeNode("Documents", 0, 0) { Tag = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments) });
+        quickAccess.Nodes.Add(new TreeNode("Downloads", 0, 0) { Tag = Path.Combine(userProfile, "Downloads") });
+        quickAccess.Nodes.Add(new TreeNode("Pictures", 0, 0) { Tag = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures) });
+
+        var thisPc = new TreeNode("This PC", 0, 0);
+        if (fullSelfMode)
+        {
+            foreach (var drv in DriveInfo.GetDrives())
+            {
+                if (!drv.IsReady)
+                    continue;
+                string label = string.IsNullOrWhiteSpace(drv.VolumeLabel) ? "Local Disk" : drv.VolumeLabel;
+                thisPc.Nodes.Add(new TreeNode($"{label} ({drv.Name.TrimEnd('\\')})", 0, 0) { Tag = drv.RootDirectory.FullName });
+            }
+        }
+        else
+        {
+            thisPc.Nodes.Add(new TreeNode("Local Disk (C:)", 0, 0));
+            thisPc.Nodes.Add(new TreeNode("Shared Volume (D:)", 0, 0));
+        }
+
+        navTree.Nodes.Add(quickAccess);
+        navTree.Nodes.Add(thisPc);
+        navTree.ExpandAll();
+
+        fileList.Dock = DockStyle.Fill;
+        fileList.View = View.Details;
+        fileList.FullRowSelect = true;
+        fileList.BorderStyle = BorderStyle.FixedSingle;
+        fileList.SmallImageList = VisualAssets.FileIcons;
+
+        fileList.Columns.Add("Name", 300);
+        fileList.Columns.Add("Date modified", 150);
+        fileList.Columns.Add("Type", 175);
+        fileList.Columns.Add("Size", 95, HorizontalAlignment.Right);
+
+        split.Panel1.Controls.Add(navTree);
+        split.Panel2.Controls.Add(fileList);
+
+        var statusStrip = new StatusStrip { BackColor = SystemColors.Control };
+        statusStrip.Items.Add(statusLabel);
+
+        Controls.Add(split);
+        Controls.Add(statusStrip);
+        Controls.Add(topBar);
+
+        if (fullSelfMode)
+        {
+            LoadLocalDirectory(initialPath, pushHistory: false);
+
+            navTree.AfterSelect += (_, e) =>
+            {
+                if (e.Node?.Tag is string dir && Directory.Exists(dir))
+                    LoadLocalDirectory(dir, pushHistory: true);
+            };
+
+            backBtn.Click += (_, _) =>
+            {
+                if (history.Count > 0)
+                    LoadLocalDirectory(history.Pop(), pushHistory: false);
+            };
+
+            upBtn.Click += (_, _) =>
+            {
+                if (!string.IsNullOrWhiteSpace(currentDir))
+                {
+                    var parent = Directory.GetParent(currentDir);
+                    if (parent is not null)
+                        LoadLocalDirectory(parent.FullName, pushHistory: true);
+                }
+            };
+
+            refreshBtn.Click += (_, _) =>
+            {
+                if (!string.IsNullOrWhiteSpace(currentDir))
+                    LoadLocalDirectory(currentDir, pushHistory: false);
+            };
+
+            pathBox.KeyDown += (_, e) =>
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    string target = pathBox.Text.Trim();
+                    if (Directory.Exists(target))
+                        LoadLocalDirectory(target, pushHistory: true);
+                }
+            };
+
+            fileList.DoubleClick += (_, _) =>
+            {
+                if (fileList.SelectedItems.Count != 1)
+                    return;
+
+                if (fileList.SelectedItems[0].Tag is not string fullPath)
+                    return;
+
+                if (Directory.Exists(fullPath))
+                {
+                    LoadLocalDirectory(fullPath, pushHistory: true);
+                }
+                else if (File.Exists(fullPath))
+                {
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo(fullPath) { UseShellExecute = true });
+                    }
+                    catch (Exception ex)
+                    {
+                        UI.Error(this, ex);
+                    }
+                }
+            };
+        }
+        else
+        {
+            PopulateDummyFiles(device);
+
+            errorTimer = new System.Windows.Forms.Timer { Interval = 2000 };
+            errorTimer.Tick += (_, _) =>
+            {
+                errorTimer.Stop();
+
+                if (IsDisposed || !IsHandleCreated)
+                    return;
+
+                string errorId = DeviceSeed.ShortLowerHash10();
+
+                MessageBox.Show(
+                    this,
+                    "Internal Error: Contact windows support\n" +
+                    "Diagnosis and system error has been shared with Microsoft\n" +
+                    $"Error ID: {errorId}",
+                    "Windows Support",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+
+                Close();
+            };
+
+            Shown += (_, _) => errorTimer.Start();
+
+            FormClosed += (_, _) =>
+            {
+                errorTimer.Stop();
+                errorTimer.Dispose();
+            };
+        }
+    }
+
+    private void LoadLocalDirectory(string dirPath, bool pushHistory)
+    {
+        if (!Directory.Exists(dirPath))
+            return;
+
+        if (pushHistory && !string.IsNullOrWhiteSpace(currentDir) &&
+            !string.Equals(currentDir, dirPath, StringComparison.OrdinalIgnoreCase))
+        {
+            history.Push(currentDir);
+        }
+
+        currentDir = dirPath;
+        pathBox.Text = dirPath;
+
+        fileList.BeginUpdate();
+        try
+        {
+            fileList.Items.Clear();
+            var di = new DirectoryInfo(dirPath);
+
+            try
+            {
+                foreach (var sub in di.EnumerateDirectories().OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    fileList.Items.Add(new ListViewItem(
+                        [sub.Name, sub.LastWriteTime.ToString("yyyy-MM-dd HH:mm"), "File folder", ""])
+                    {
+                        ImageKey = "folder",
+                        Tag = sub.FullName
+                    });
+                }
+            }
+            catch { }
+
+            try
+            {
+                foreach (var fi in di.EnumerateFiles().OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    string ext = fi.Extension.TrimStart('.').ToUpperInvariant();
+                    string typeLabel = string.IsNullOrWhiteSpace(ext) ? "File" : $"{ext} File";
+                    string sizeText = fi.Length >= 1024 * 1024
+                        ? $"{fi.Length / (1024.0 * 1024.0):0.0} MB"
+                        : $"{Math.Max(1, fi.Length / 1024):N0} KB";
+
+                    fileList.Items.Add(new ListViewItem(
+                        [fi.Name, fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm"), typeLabel, sizeText])
+                    {
+                        ImageKey = VisualAssets.FileIconKeyForExtension(fi.Extension),
+                        Tag = fi.FullName
+                    });
+                }
+            }
+            catch { }
+        }
+        finally
+        {
+            fileList.EndUpdate();
+        }
+
+        statusLabel.Text = $"{fileList.Items.Count} items  |  Local PC ({Environment.MachineName})";
+    }
+
+    private void PopulateDummyFiles(Device device)
+    {
+        fileList.BeginUpdate();
+        try
+        {
+            fileList.Items.Clear();
+            var entries = DummyFileEngine.BuildEntries(device);
+            foreach (var entry in entries)
+            {
+                fileList.Items.Add(new ListViewItem(
+                    [entry.Name, entry.Modified.ToString("yyyy-MM-dd HH:mm"), entry.TypeLabel, entry.SizeLabel])
+                {
+                    ImageKey = entry.IconKey
+                });
+            }
+        }
+        finally
+        {
+            fileList.EndUpdate();
+        }
+
+        statusLabel.Text = $"{fileList.Items.Count} items  |  Connected: {device.IP}";
     }
 }
 
 internal sealed class TerminalWindow : Form
 {
+    private readonly RichTextBox output = new();
+    private readonly TextBox input = new();
+    private readonly Label promptLabel = new();
     private readonly Device device;
     private readonly bool fullSelfMode;
-    private readonly TextBox output = new();
-    private readonly TextBox input = new();
+    private string currentDir;
+    private string promptPrefix;
 
-    public TerminalWindow(Device device, string action)
+    public TerminalWindow(Device target, string mode)
     {
-        this.device = device;
+        device = target;
         fullSelfMode = device.SelfDesktop && device.FullSelf;
+        string user = fullSelfMode ? Environment.UserName : DeviceSeed.ExtractUser(device);
+        currentDir = fullSelfMode
+            ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+            : $@"C:\Users\{user}";
+        promptPrefix = currentDir + "> ";
 
-        Text = $"{action} - {device.UserPC} ({device.IP})";
-        ClientSize = new Size(820, 480);
-        StartPosition = FormStartPosition.CenterParent;
-        Icon = VisualAssets.AppIcon;
+        UI.Style(
+            this,
+            fullSelfMode ? $"{mode} — {Environment.MachineName} (Local Full Self)" : $"{mode} — {device.IP}",
+            820,
+            500);
+
+        Icon = VisualAssets.TerminalIcon;
+        BackColor = Color.FromArgb(12, 12, 12);
+        ForeColor = Color.FromArgb(204, 204, 204);
 
         output.Dock = DockStyle.Fill;
-        output.Multiline = true;
         output.ReadOnly = true;
-        output.ScrollBars = ScrollBars.Vertical;
-        output.BackColor = Color.FromArgb(14, 16, 20);
-        output.ForeColor = Color.FromArgb(228, 234, 240);
-        output.Font = new Font("Consolas", 10f);
+        output.BackColor = Color.FromArgb(12, 12, 12);
+        output.ForeColor = Color.FromArgb(204, 204, 204);
+        output.Font = new Font("Consolas", 10F);
+        output.BorderStyle = BorderStyle.None;
+        output.DetectUrls = false;
 
-        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 34, Padding = new Padding(6) };
-        var runBtn = new Button { Text = "Run", Width = 72, Dock = DockStyle.Right };
+        var inputBar = new Panel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 30,
+            BackColor = Color.FromArgb(20, 20, 20),
+            Padding = new Padding(6, 4, 6, 4)
+        };
+
+        promptLabel.Text = promptPrefix;
+        promptLabel.AutoSize = true;
+        promptLabel.Dock = DockStyle.Left;
+        promptLabel.ForeColor = Color.FromArgb(74, 222, 128);
+        promptLabel.Font = new Font("Consolas", 10F);
+        promptLabel.TextAlign = ContentAlignment.MiddleLeft;
+
         input.Dock = DockStyle.Fill;
-        input.Font = new Font("Consolas", 10f);
-        bottom.Controls.Add(input);
-        bottom.Controls.Add(runBtn);
+        input.BackColor = Color.FromArgb(20, 20, 20);
+        input.ForeColor = Color.White;
+        input.BorderStyle = BorderStyle.None;
+        input.Font = new Font("Consolas", 10F);
+
+        input.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter)
+                return;
+
+            e.SuppressKeyPress = true;
+            HandleCommand(input.Text.Trim());
+            input.Clear();
+        };
+
+        inputBar.Controls.Add(input);
+        inputBar.Controls.Add(promptLabel);
 
         Controls.Add(output);
-        Controls.Add(bottom);
+        Controls.Add(inputBar);
 
-        output.AppendText($"Microsoft Windows [{device.OS}]\r\n");
-        output.AppendText($"Connected host: {device.UserPC} ({device.IP})\r\n\r\n");
+        WriteInitialBanner(mode, user);
 
-        runBtn.Click += async (_, _) => await RunCommandAsync();
-        input.KeyDown += async (_, e) =>
-        {
-            if (e.KeyCode == Keys.Enter)
-            {
-                e.SuppressKeyPress = true;
-                await RunCommandAsync();
-            }
-        };
+        Shown += (_, _) => input.Focus();
     }
 
-    private async Task RunCommandAsync()
+    private void WriteInitialBanner(string mode, string user)
     {
-        string cmd = input.Text.Trim();
+        var rng = DeviceSeed.CreateRandom(device, "term_" + mode);
+        var sb = new StringBuilder();
+
+        sb.AppendLine($"Microsoft Windows [{Environment.OSVersion.Version}]");
+        sb.AppendLine("(c) Microsoft Corporation. All rights reserved.");
+        sb.AppendLine();
+
+        if (fullSelfMode)
+        {
+            sb.AppendLine($"[*] Local Full Self console attached to {Environment.MachineName} ({Environment.UserName})");
+            sb.AppendLine($"[*] Working directory: {currentDir}");
+            sb.AppendLine("[*] Type 'help' for available local commands (dir, cd, whoami, hostname, ipconfig, ver, cld, cev, gli, cls, exit).");
+            if (mode is "Shutdown" or "Restart" or "Standby")
+                sb.AppendLine($"[*] Power action '{mode}' is simulated safely in teaching mode (host OS is not powered off).");
+            sb.AppendLine();
+            output.Text = sb.ToString();
+            output.SelectionStart = output.TextLength;
+            output.ScrollToCaret();
+            return;
+        }
+
+        switch (mode)
+        {
+            case "Remote Shell":
+                sb.AppendLine($"[*] Attached console session to {device.IP} ({device.UserPC})");
+                sb.AppendLine($"[*] OS: {device.OS}");
+                sb.AppendLine();
+                sb.AppendLine($"{promptPrefix}whoami");
+                sb.AppendLine(string.IsNullOrWhiteSpace(device.UserPC) ? user : device.UserPC);
+                sb.AppendLine();
+                sb.AppendLine($"{promptPrefix}echo %COMPUTERNAME%");
+                sb.AppendLine($"DESKTOP-{rng.Next(100000, 999999)}");
+                break;
+
+            case "Reverse Proxy":
+                int port = rng.Next(1080, 9080);
+                sb.AppendLine($"[*] Initializing SOCKS5 reverse proxy channel -> {device.IP}");
+                sb.AppendLine($"[*] Local bind: 127.0.0.1:{port}");
+                sb.AppendLine("[*] Tunnel cipher: TLS 1.3 / AES-256-GCM");
+                sb.AppendLine($"[+] Handshake established ({rng.Next(18, 64)} ms)");
+                sb.AppendLine("[*] Waiting for forwarded streams...");
+                break;
+
+            case "Shutdown":
+                sb.AppendLine($"{promptPrefix}power-action --mode shutdown");
+                sb.AppendLine($"[*] Power-off request queued for {device.IP} ({device.UserPC})");
+                sb.AppendLine("[*] Awaiting endpoint acknowledgement...");
+                break;
+
+            case "Restart":
+                sb.AppendLine($"{promptPrefix}power-action --mode restart");
+                sb.AppendLine($"[*] Reboot request queued for {device.IP} ({device.UserPC})");
+                sb.AppendLine("[*] Awaiting endpoint acknowledgement...");
+                break;
+
+            case "Standby":
+                sb.AppendLine($"{promptPrefix}power-action --mode standby");
+                sb.AppendLine($"[*] Standby transition queued for {device.IP} ({device.UserPC})");
+                sb.AppendLine("[*] Awaiting endpoint acknowledgement...");
+                break;
+
+            case "Connection preview":
+                sb.AppendLine($"{promptPrefix}ping {device.IP}");
+                sb.AppendLine();
+                sb.AppendLine($"Pinging {device.IP} with 32 bytes of data:");
+                for (int i = 0; i < 4; i++)
+                {
+                    sb.AppendLine($"Reply from {device.IP}: bytes=32 time={rng.Next(14, 72)}ms TTL={rng.Next(52, 128)}");
+                }
+                sb.AppendLine();
+                sb.AppendLine($"Ping statistics for {device.IP}:");
+                sb.AppendLine("    Packets: Sent = 4, Received = 4, Lost = 0 (0% loss)");
+                break;
+
+            default:
+                sb.AppendLine($"[*] Terminal session active for {device.IP} ({mode})");
+                break;
+        }
+
+        sb.AppendLine();
+        output.Text = sb.ToString();
+        output.SelectionStart = output.TextLength;
+        output.ScrollToCaret();
+    }
+
+    private void HandleCommand(string cmd)
+    {
         if (string.IsNullOrEmpty(cmd))
             return;
 
-        input.Clear();
-        string user = DeviceSeed.ExtractUser(device);
-        output.AppendText($@"C:\Users\{user}> {cmd}" + "\r\n");
-
-        if (cmd.Equals("cls", StringComparison.OrdinalIgnoreCase) || cmd.Equals("clear", StringComparison.OrdinalIgnoreCase))
+        if (cmd.Equals("cls", StringComparison.OrdinalIgnoreCase) ||
+            cmd.Equals("clear", StringComparison.OrdinalIgnoreCase))
         {
             output.Clear();
             return;
         }
 
-        if (fullSelfMode)
+        if (cmd.Equals("exit", StringComparison.OrdinalIgnoreCase))
         {
-            try
-            {
-                var psi = new ProcessStartInfo("cmd.exe", "/c " + cmd)
-                {
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                using var proc = Process.Start(psi);
-                if (proc is not null)
-                {
-                    string stdout = await proc.StandardOutput.ReadToEndAsync();
-                    string stderr = await proc.StandardError.ReadToEndAsync();
-                    await proc.WaitForExitAsync();
-                    if (!string.IsNullOrEmpty(stdout)) output.AppendText(stdout + "\r\n");
-                    if (!string.IsNullOrEmpty(stderr)) output.AppendText(stderr + "\r\n");
-                }
-            }
-            catch (Exception ex)
-            {
-                output.AppendText(ex.Message + "\r\n");
-            }
+            Close();
             return;
         }
 
-        string lower = cmd.ToLowerInvariant();
-        if (lower == "whoami")
+        output.AppendText($"{promptPrefix}{cmd}{Environment.NewLine}");
+
+        if (fullSelfMode)
         {
-            output.AppendText($"{device.UserPC}\r\n\r\n");
-        }
-        else if (lower == "hostname")
-        {
-            output.AppendText($"{(device.UserPC.Contains('@') ? device.UserPC[(device.UserPC.IndexOf('@') + 1)..] : device.Tag)}\r\n\r\n");
-        }
-        else if (lower == "ipconfig")
-        {
-            output.AppendText($"Ethernet adapter Ethernet:\r\n   IPv4 Address. . . . . . . . . . . : {device.IP}\r\n   Subnet Mask . . . . . . . . . . . : 255.255.255.0\r\n   Default Gateway . . . . . . . . . : 192.168.1.1\r\n\r\n");
-        }
-        else if (lower == "dir")
-        {
-            foreach (var entry in DummyFileEngine.BuildEntries(device))
+            if (cmd.Equals("whoami", StringComparison.OrdinalIgnoreCase))
             {
-                string type = entry.IsFolder ? "<DIR>     " : $"{entry.SizeBytes,10}";
-                output.AppendText($"{entry.Modified:yyyy-MM-dd  HH:mm}    {type} {entry.Name}\r\n");
+                output.AppendText($@"{Environment.UserDomainName}\{Environment.UserName}{Environment.NewLine}{Environment.NewLine}");
             }
-            output.AppendText("\r\n");
+            else if (cmd.Equals("hostname", StringComparison.OrdinalIgnoreCase))
+            {
+                output.AppendText($"{Environment.MachineName}{Environment.NewLine}{Environment.NewLine}");
+            }
+            else if (cmd.Equals("ver", StringComparison.OrdinalIgnoreCase))
+            {
+                output.AppendText($"{Environment.OSVersion}{Environment.NewLine}{Environment.NewLine}");
+            }
+            else if (cmd.Equals("pwd", StringComparison.OrdinalIgnoreCase))
+            {
+                output.AppendText($"{currentDir}{Environment.NewLine}{Environment.NewLine}");
+            }
+            else if (cmd.Equals("dir", StringComparison.OrdinalIgnoreCase) || cmd.Equals("ls", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var di = new DirectoryInfo(currentDir);
+                    output.AppendText($" Directory of {currentDir}{Environment.NewLine}{Environment.NewLine}");
+                    foreach (var d in di.EnumerateDirectories().Take(40))
+                        output.AppendText($"{d.LastWriteTime:yyyy-MM-dd HH:mm}    <DIR>          {d.Name}{Environment.NewLine}");
+                    foreach (var f in di.EnumerateFiles().Take(60))
+                        output.AppendText($"{f.LastWriteTime:yyyy-MM-dd HH:mm}    {f.Length,12:N0}   {f.Name}{Environment.NewLine}");
+                    output.AppendText(Environment.NewLine);
+                }
+                catch (Exception ex)
+                {
+                    output.AppendText($"Access error: {ex.Message}{Environment.NewLine}{Environment.NewLine}");
+                }
+            }
+            else if (cmd.StartsWith("cd ", StringComparison.OrdinalIgnoreCase))
+            {
+                string target = cmd[3..].Trim().Trim('"');
+                string next = target == ".."
+                    ? (Directory.GetParent(currentDir)?.FullName ?? currentDir)
+                    : (Path.IsPathRooted(target) ? target : Path.GetFullPath(Path.Combine(currentDir, target)));
+
+                if (Directory.Exists(next))
+                {
+                    currentDir = next;
+                    promptPrefix = currentDir + "> ";
+                    promptLabel.Text = promptPrefix;
+                    output.AppendText(Environment.NewLine);
+                }
+                else
+                {
+                    output.AppendText($"The system cannot find the path specified: {target}{Environment.NewLine}{Environment.NewLine}");
+                }
+            }
+            else if (cmd.Equals("ipconfig", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up))
+                {
+                    var ips = ni.GetIPProperties().UnicastAddresses
+                        .Where(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                        .Select(a => a.Address.ToString())
+                        .ToList();
+                    if (ips.Count == 0)
+                        continue;
+                    output.AppendText($"Adapter {ni.Name}:{Environment.NewLine}");
+                    foreach (var ip in ips)
+                        output.AppendText($"   IPv4 Address . . . . . . . . . : {ip}{Environment.NewLine}");
+                }
+                output.AppendText(Environment.NewLine);
+            }
+            else if (cmd.Equals("cld", StringComparison.OrdinalIgnoreCase))
+            {
+                PrintCld();
+            }
+            else if (cmd.Equals("cev", StringComparison.OrdinalIgnoreCase))
+            {
+                PrintCev();
+            }
+            else if (cmd.Equals("gli", StringComparison.OrdinalIgnoreCase))
+            {
+                string content = Store.LoadGli();
+                output.AppendText((string.IsNullOrEmpty(content) ? "(empty)" : content) + Environment.NewLine + Environment.NewLine);
+            }
+            else if (cmd.Equals("help", StringComparison.OrdinalIgnoreCase) || cmd.Equals("ceh", StringComparison.OrdinalIgnoreCase))
+            {
+                output.AppendText($"Local Full Self commands: dir, cd <folder>, pwd, whoami, hostname, ipconfig, ver, cld, cev, gli, cls, exit{Environment.NewLine}{Environment.NewLine}");
+            }
+            else
+            {
+                output.AppendText($"Unknown local command '{cmd}'. Type 'help' to list supported commands.{Environment.NewLine}{Environment.NewLine}");
+            }
+
+            output.SelectionStart = output.TextLength;
+            output.ScrollToCaret();
+            return;
+        }
+
+        if (cmd.Equals("whoami", StringComparison.OrdinalIgnoreCase))
+        {
+            output.AppendText($"{device.UserPC}{Environment.NewLine}{Environment.NewLine}");
+        }
+        else if (cmd.Equals("ipconfig", StringComparison.OrdinalIgnoreCase))
+        {
+            output.AppendText(
+                $"Ethernet adapter Ethernet0:{Environment.NewLine}" +
+                $"   IPv4 Address. . . . . . . . . . . : {device.IP}{Environment.NewLine}" +
+                $"   Subnet Mask . . . . . . . . . . . : 255.255.255.0{Environment.NewLine}{Environment.NewLine}");
+        }
+        else if (cmd.Equals("cev", StringComparison.OrdinalIgnoreCase))
+        {
+            PrintCev();
+        }
+        else if (cmd.Equals("cld", StringComparison.OrdinalIgnoreCase))
+        {
+            PrintCld();
+        }
+        else if (cmd.Equals("gli", StringComparison.OrdinalIgnoreCase))
+        {
+            string content = Store.LoadGli();
+            output.AppendText((string.IsNullOrEmpty(content) ? "(empty)" : content) + Environment.NewLine + Environment.NewLine);
+        }
+        else if (cmd.Equals("help", StringComparison.OrdinalIgnoreCase) ||
+                 cmd.Equals("ceh", StringComparison.OrdinalIgnoreCase))
+        {
+            output.AppendText($"Available commands: cld, cev, gli, whoami, ipconfig, cls, exit{Environment.NewLine}{Environment.NewLine}");
         }
         else
         {
-            output.AppendText($"'{cmd}' executed on {device.IP} (exit code 0).\r\n\r\n");
+            output.AppendText($"'{cmd}' is awaiting remote host response...{Environment.NewLine}{Environment.NewLine}");
+        }
+
+        output.SelectionStart = output.TextLength;
+        output.ScrollToCaret();
+    }
+
+    private void PrintCev()
+    {
+        foreach (var (h, v) in UI.Headers.Zip(device.Values()))
+            output.AppendText($"  {h + ":",-18} {v}{Environment.NewLine}");
+        output.AppendText(Environment.NewLine);
+    }
+
+    private void PrintCld()
+    {
+        try
+        {
+            var all = Store.Load();
+            foreach (var d in all)
+                output.AppendText($"{d.IP,-16} {d.Tag,-12} {d.UserPC,-22} {d.Status,-10} {d.Country}{Environment.NewLine}");
+            output.AppendText($"Total: {all.Count}{Environment.NewLine}{Environment.NewLine}");
+        }
+        catch (Exception ex)
+        {
+            output.AppendText($"Error: {ex.Message}{Environment.NewLine}{Environment.NewLine}");
         }
     }
 }
@@ -5100,166 +6855,373 @@ internal sealed class TcpConnectionsWindow : Form
 {
     public TcpConnectionsWindow(Device device)
     {
-        bool fullSelfMode = device.SelfDesktop && device.FullSelf;
-        Text = $"TCP Connections - {device.UserPC} ({device.IP})";
-        ClientSize = new Size(840, 480);
-        StartPosition = FormStartPosition.CenterParent;
-        Icon = VisualAssets.AppIcon;
+        bool fullSelf = device.SelfDesktop && device.FullSelf;
+
+        UI.Style(
+            this,
+            fullSelf
+                ? $"TCP Connections — {Environment.MachineName} (Local Full Self)"
+                : $"TCP Connections — {device.IP} ({device.UserPC})",
+            880,
+            500);
+
+        Icon = VisualAssets.TcpIcon;
+
+        var toolbar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 38,
+            Padding = new Padding(6),
+            BackColor = SystemColors.Control
+        };
+
+        var refresh = new Button { Text = "Refresh", AutoSize = true };
+        var close = new Button { Text = "Close", AutoSize = true };
+        toolbar.Controls.AddRange([refresh, close]);
 
         var list = new ListView
         {
             Dock = DockStyle.Fill,
             View = View.Details,
             FullRowSelect = true,
-            GridLines = true
+            GridLines = true,
+            BorderStyle = BorderStyle.FixedSingle
         };
-        list.Columns.Add("Local Address", 210);
-        list.Columns.Add("Remote Address", 220);
-        list.Columns.Add("State", 140);
-        list.Columns.Add("Process", 200);
-        Controls.Add(list);
 
-        if (fullSelfMode)
+        list.Columns.Add("Process", 145);
+        list.Columns.Add("Local Address", 130);
+        list.Columns.Add("Local Port", 85);
+        list.Columns.Add("Remote Address", 135);
+        list.Columns.Add("Remote Port", 90);
+        list.Columns.Add("State", 120);
+
+        var statusLabel = new ToolStripStatusLabel();
+
+        void Populate()
         {
-            try
+            list.BeginUpdate();
+            list.Items.Clear();
+
+            if (fullSelf)
             {
-                var conns = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpConnections();
-                foreach (var c in conns.Take(120))
+                try
                 {
-                    list.Items.Add(new ListViewItem([
-                        c.LocalEndPoint.ToString(),
-                        c.RemoteEndPoint.ToString(),
-                        c.State.ToString(),
-                        "System"
+                    var props = IPGlobalProperties.GetIPGlobalProperties();
+                    foreach (var conn in props.GetActiveTcpConnections().Take(120))
+                    {
+                        list.Items.Add(new ListViewItem(
+                        [
+                            "Local TCP",
+                            conn.LocalEndPoint.Address.ToString(),
+                            conn.LocalEndPoint.Port.ToString(),
+                            conn.RemoteEndPoint.Address.ToString(),
+                            conn.RemoteEndPoint.Port.ToString(),
+                            conn.State.ToString().ToUpperInvariant()
+                        ]));
+                    }
+                    foreach (var ep in props.GetActiveTcpListeners().Take(60))
+                    {
+                        list.Items.Add(new ListViewItem(
+                        [
+                            "Local Listener",
+                            ep.Address.ToString(),
+                            ep.Port.ToString(),
+                            "0.0.0.0",
+                            "0",
+                            "LISTENING"
+                        ]));
+                    }
+                }
+                catch { }
+            }
+            else
+            {
+                var rng = DeviceSeed.CreateRandom(device, "tcp_v1");
+                string[] procs = ["svchost.exe", "chrome.exe", "msedge.exe", "System", "OneDrive.exe", "Teams.exe", "SearchHost.exe"];
+                string[] states = ["ESTABLISHED", "ESTABLISHED", "ESTABLISHED", "LISTENING", "TIME_WAIT", "CLOSE_WAIT"];
+                int[] remotePorts = [443, 80, 443, 8443, 5228, 3389, 53];
+
+                int rows = rng.Next(10, 18);
+                for (int i = 0; i < rows; i++)
+                {
+                    string state = states[rng.Next(states.Length)];
+                    string remoteIp = state == "LISTENING"
+                        ? "0.0.0.0"
+                        : $"{rng.Next(13, 210)}.{rng.Next(1, 254)}.{rng.Next(1, 254)}.{rng.Next(1, 254)}";
+                    string remotePort = state == "LISTENING"
+                        ? "0"
+                        : remotePorts[rng.Next(remotePorts.Length)].ToString();
+
+                    list.Items.Add(new ListViewItem(
+                    [
+                        procs[rng.Next(procs.Length)],
+                        device.IP,
+                        rng.Next(49152, 65000).ToString(),
+                        remoteIp,
+                        remotePort,
+                        state
                     ]));
                 }
-                return;
             }
-            catch
-            {
-            }
+
+            list.EndUpdate();
+            statusLabel.Text = fullSelf
+                ? $"Live local TCP endpoints: {list.Items.Count}  |  Host: {Environment.MachineName}"
+                : $"Active TCP endpoints: {list.Items.Count}  |  Host: {device.IP}";
         }
 
-        var rng = DeviceSeed.CreateRandom(device, "tcp");
-        string[] procs = ["svchost.exe", "msedge.exe", "chrome.exe", "explorer.exe", "Teams.exe", "OneDrive.exe", "SearchHost.exe"];
-        int[] ports = [443, 80, 5228, 8443, 3389, 5353];
-        for (int i = 0; i < 18; i++)
-        {
-            string remoteIp = $"{rng.Next(20, 210)}.{rng.Next(1, 250)}.{rng.Next(1, 250)}.{rng.Next(1, 250)}";
-            list.Items.Add(new ListViewItem([
-                $"{device.IP}:{rng.Next(49200, 64500)}",
-                $"{remoteIp}:{ports[rng.Next(ports.Length)]}",
-                i % 5 == 0 ? "TimeWait" : "Established",
-                procs[rng.Next(procs.Length)]
-            ]));
-        }
+        Populate();
+
+        refresh.Click += (_, _) => Populate();
+        close.Click += (_, _) => Close();
+
+        var statusBar = new StatusStrip { BackColor = SystemColors.Control };
+        statusBar.Items.Add(statusLabel);
+
+        Controls.Add(list);
+        Controls.Add(statusBar);
+        Controls.Add(toolbar);
     }
 }
 
 internal sealed class TaskManagerWindow : Form
 {
+    private readonly System.Windows.Forms.Timer tickTimer = new() { Interval = 2500 };
+    private readonly ListView list = new();
+    private readonly ToolStripStatusLabel summary = new();
+    private readonly Random liveRng = new();
+    private readonly bool fullSelf;
+
     public TaskManagerWindow(Device device)
     {
-        bool fullSelfMode = device.SelfDesktop && device.FullSelf;
-        Text = $"Task Manager - {device.UserPC} ({device.IP})";
-        ClientSize = new Size(780, 500);
-        StartPosition = FormStartPosition.CenterParent;
-        Icon = VisualAssets.AppIcon;
+        fullSelf = device.SelfDesktop && device.FullSelf;
 
-        var list = new ListView
-        {
-            Dock = DockStyle.Fill,
-            View = View.Details,
-            FullRowSelect = true,
-            GridLines = true
-        };
-        list.Columns.Add("Process Name", 240);
-        list.Columns.Add("PID", 90);
-        list.Columns.Add("Memory", 130);
-        list.Columns.Add("Status", 140);
-        Controls.Add(list);
+        UI.Style(
+            this,
+            fullSelf
+                ? $"Task Manager — {Environment.MachineName} (Local Full Self)"
+                : $"Task Manager — {device.IP} ({device.UserPC})",
+            860,
+            530);
 
-        if (fullSelfMode)
+        Icon = VisualAssets.TaskManagerIcon;
+
+        list.Dock = DockStyle.Fill;
+        list.View = View.Details;
+        list.FullRowSelect = true;
+        list.GridLines = true;
+        list.BorderStyle = BorderStyle.FixedSingle;
+
+        list.Columns.Add("Name", 220);
+        list.Columns.Add("PID", 75);
+        list.Columns.Add("Status", 95);
+        list.Columns.Add(fullSelf ? "Threads" : "CPU", 80);
+        list.Columns.Add("Memory", 105);
+        list.Columns.Add("User", 160);
+
+        var statusBar = new StatusStrip { BackColor = SystemColors.Control };
+        statusBar.Items.Add(summary);
+
+        if (fullSelf)
         {
-            try
+            void RefreshLocalProcesses()
             {
-                foreach (var p in Process.GetProcesses().OrderBy(x => x.ProcessName).Take(140))
+                list.BeginUpdate();
+                try
                 {
-                    string mem = "";
-                    try { mem = $"{p.WorkingSet64 / 1_048_576.0:0.0} MB"; } catch { }
-                    list.Items.Add(new ListViewItem([p.ProcessName + ".exe", p.Id.ToString(), mem, "Running"]));
+                    list.Items.Clear();
+                    var procs = Process.GetProcesses();
+                    long totalMb = 0;
+                    foreach (var p in procs.OrderByDescending(x => SafeWorkingSet(x)).Take(90))
+                    {
+                        long mb = SafeWorkingSet(p) / (1024 * 1024);
+                        totalMb += mb;
+                        int threads = SafeThreadCount(p);
+                        string state = SafeResponding(p) ? "Running" : "Not responding";
+                        list.Items.Add(new ListViewItem(
+                            [p.ProcessName + ".exe", p.Id.ToString(), state, threads.ToString(), $"{mb:N0} MB", Environment.UserName]));
+                        p.Dispose();
+                    }
+                    summary.Text = $"Local Processes: {procs.Length} (showing top {list.Items.Count})  |  Memory (shown): {totalMb:N0} MB";
                 }
-                return;
+                finally
+                {
+                    list.EndUpdate();
+                }
             }
-            catch
+
+            RefreshLocalProcesses();
+            tickTimer.Tick += (_, _) => RefreshLocalProcesses();
+            tickTimer.Start();
+        }
+        else
+        {
+            string user = DeviceSeed.ExtractUser(device);
+            var rng = DeviceSeed.CreateRandom(device, "tasks_v1");
+
+            (string Name, string Owner, int MemBase)[] baseProcs =
+            [
+                ("explorer.exe", user, 94),
+                ("chrome.exe", user, 412),
+                ("msedge.exe", user, 245),
+                ("dwm.exe", "DWM-1", 68),
+                ("svchost.exe", "SYSTEM", 38),
+                ("RuntimeBroker.exe", user, 29),
+                ("SearchHost.exe", user, 54),
+                ("csrss.exe", "SYSTEM", 12),
+                ("lsass.exe", "SYSTEM", 19),
+                ("ShellExperienceHost.exe", user, 44),
+                ("SecurityHealthService.exe", "SYSTEM", 26),
+                ("spoolsv.exe", "SYSTEM", 17)
+            ];
+
+            foreach (var p in baseProcs)
             {
+                int pid = rng.Next(420, 18400);
+                double cpu = Math.Round(rng.NextDouble() * 4.5, 1);
+                int mem = p.MemBase + rng.Next(-8, 42);
+
+                list.Items.Add(new ListViewItem(
+                    [p.Name, pid.ToString(), "Running", $"{cpu:0.0}%", $"{mem} MB", p.Owner]));
             }
+
+            void RefreshMetrics()
+            {
+                double totalCpu = 0;
+                int totalMem = 0;
+
+                foreach (ListViewItem item in list.Items)
+                {
+                    double cpu = Math.Round(liveRng.NextDouble() * 3.8, 1);
+                    totalCpu += cpu;
+                    item.SubItems[3].Text = $"{cpu:0.0}%";
+
+                    if (int.TryParse(item.SubItems[4].Text.Replace(" MB", ""), out int m))
+                        totalMem += m;
+                }
+
+                summary.Text = $"Processes: {list.Items.Count}  |  CPU: {Math.Min(99, (int)totalCpu)}%  |  Memory: {totalMem:N0} MB";
+            }
+
+            RefreshMetrics();
+            tickTimer.Tick += (_, _) => RefreshMetrics();
+            tickTimer.Start();
         }
 
-        var rng = DeviceSeed.CreateRandom(device, "tasks");
-        string[] names =
-        [
-            "explorer.exe", "svchost.exe", "dwm.exe", "RuntimeBroker.exe", "msedge.exe",
-            "chrome.exe", "SearchHost.exe", "StartMenuExperienceHost.exe", "SecurityHealthService.exe",
-            "OneDrive.exe", "ShellExperienceHost.exe", "ctfmon.exe", "sihost.exe", "spoolsv.exe"
-        ];
-        foreach (string n in names)
+        FormClosed += (_, _) =>
         {
-            list.Items.Add(new ListViewItem([
-                n,
-                rng.Next(400, 18400).ToString(),
-                $"{rng.Next(12, 340)}.{rng.Next(0, 9)} MB",
-                "Running"
-            ]));
-        }
+            tickTimer.Stop();
+            tickTimer.Dispose();
+        };
+
+        Controls.Add(list);
+        Controls.Add(statusBar);
     }
+
+    private static long SafeWorkingSet(Process p) { try { return p.WorkingSet64; } catch { return 0; } }
+    private static int SafeThreadCount(Process p) { try { return p.Threads.Count; } catch { return 0; } }
+    private static bool SafeResponding(Process p) { try { return p.Responding; } catch { return true; } }
 }
 
 internal sealed class StartupManagerWindow : Form
 {
     public StartupManagerWindow(Device device)
     {
-        bool fullSelfMode = device.SelfDesktop && device.FullSelf;
-        Text = $"Startup Manager - {device.UserPC} ({device.IP})";
-        ClientSize = new Size(820, 440);
-        StartPosition = FormStartPosition.CenterParent;
-        Icon = VisualAssets.AppIcon;
+        bool fullSelf = device.SelfDesktop && device.FullSelf;
+
+        UI.Style(
+            this,
+            fullSelf
+                ? $"Startup Manager — {Environment.MachineName} (Local Full Self)"
+                : $"Startup Manager — {device.IP} ({device.UserPC})",
+            880,
+            470);
+
+        Icon = VisualAssets.StartupIcon;
 
         var list = new ListView
         {
             Dock = DockStyle.Fill,
             View = View.Details,
             FullRowSelect = true,
-            GridLines = true
+            GridLines = true,
+            BorderStyle = BorderStyle.FixedSingle
         };
-        list.Columns.Add("Name", 220);
-        list.Columns.Add("Command / Path", 420);
-        list.Columns.Add("Hive", 130);
-        Controls.Add(list);
 
-        if (fullSelfMode)
+        list.Columns.Add("Name", 185);
+        list.Columns.Add(fullSelf ? "Command / Target" : "Publisher", 260);
+        list.Columns.Add("Status", 90);
+        list.Columns.Add("Startup Impact", 105);
+        list.Columns.Add("Location", 230);
+
+        if (fullSelf)
         {
-            try
+            LoadRunKey(list, Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Run", "HKCU");
+            LoadRunKey(list, Registry.LocalMachine, @"Software\Microsoft\Windows\CurrentVersion\Run", "HKLM");
+        }
+        else
+        {
+            var rng = DeviceSeed.CreateRandom(device, "startup_v1");
+
+            (string Name, string Pub, string Impact, string Loc)[] items =
+            [
+                ("Microsoft OneDrive", "Microsoft Corporation", "High", @"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"),
+                ("Windows Security", "Microsoft Corporation", "Low", @"HKLM\Software\Microsoft\Windows\CurrentVersion\Run"),
+                ("Microsoft Edge Auto-Launch", "Microsoft Corporation", "Medium", @"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"),
+                ("Realtek HD Audio", "Realtek Semiconductor", "Low", @"HKLM\Software\Microsoft\Windows\CurrentVersion\Run"),
+                ("Microsoft Teams", "Microsoft Corporation", "High", @"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"),
+                ("Adobe Updater", "Adobe Inc.", "Medium", @"HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")
+            ];
+
+            foreach (var entry in items)
             {
-                using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
-                if (key is not null)
-                {
-                    foreach (string name in key.GetValueNames())
-                    {
-                        list.Items.Add(new ListViewItem([name, key.GetValue(name)?.ToString() ?? "", "HKCU\\Run"]));
-                    }
-                    return;
-                }
-            }
-            catch
-            {
+                string state = rng.Next(4) == 0 ? "Disabled" : "Enabled";
+                list.Items.Add(new ListViewItem([entry.Name, entry.Pub, state, entry.Impact, entry.Loc]));
             }
         }
 
-        string user = DeviceSeed.ExtractUser(device);
-        list.Items.Add(new ListViewItem(["OneDrive", $@"C:\Users\{user}\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background", "HKCU\\Run"]));
-        list.Items.Add(new ListViewItem(["MicrosoftEdgeAutoLaunch", @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe --no-startup-window", "HKCU\\Run"]));
-        list.Items.Add(new ListViewItem(["SecurityHealth", @"%windir%\system32\SecurityHealthSystray.exe", "HKLM\\Run"]));
+        var bar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 40,
+            Padding = new Padding(6),
+            BackColor = SystemColors.Control
+        };
+
+        var toggle = new Button { Text = "Enable / Disable", AutoSize = true };
+        var close = new Button { Text = "Close", AutoSize = true };
+
+        toggle.Click += (_, _) =>
+        {
+            if (list.SelectedItems.Count != 1)
+                return;
+
+            var row = list.SelectedItems[0];
+            row.SubItems[2].Text = row.SubItems[2].Text == "Enabled" ? "Disabled" : "Enabled";
+        };
+
+        close.Click += (_, _) => Close();
+        bar.Controls.AddRange([toggle, close]);
+
+        Controls.Add(list);
+        Controls.Add(bar);
+    }
+
+    private static void LoadRunKey(ListView list, RegistryKey root, string subPath, string hiveLabel)
+    {
+        try
+        {
+            using var key = root.OpenSubKey(subPath, writable: false);
+            if (key is null)
+                return;
+
+            foreach (string name in key.GetValueNames())
+            {
+                string val = key.GetValue(name)?.ToString() ?? "";
+                list.Items.Add(new ListViewItem([name, val, "Enabled", "Local", $@"{hiveLabel}\{subPath}"]));
+            }
+        }
+        catch { }
     }
 }
 
@@ -5267,553 +7229,311 @@ internal sealed class RegistryEditorWindow : Form
 {
     public RegistryEditorWindow(Device device)
     {
-        Text = $"Registry Editor - {device.UserPC} ({device.IP})";
-        ClientSize = new Size(860, 500);
-        StartPosition = FormStartPosition.CenterParent;
-        Icon = VisualAssets.AppIcon;
+        bool fullSelf = device.SelfDesktop && device.FullSelf;
 
-        var split = new SplitContainer { Dock = DockStyle.Fill, SplitterDistance = 260 };
-        var tree = new TreeView { Dock = DockStyle.Fill };
+        UI.Style(
+            this,
+            fullSelf
+                ? $"Registry Editor — {Environment.MachineName} (Local Read-Only)"
+                : $"Registry Editor — {device.IP} ({device.UserPC})",
+            920,
+            550);
+
+        Icon = VisualAssets.RegistryIcon;
+
+        var pathBar = new TextBox
+        {
+            Dock = DockStyle.Top,
+            ReadOnly = true,
+            BackColor = Color.White,
+            Text = @"Computer\HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run"
+        };
+
+        var split = new SplitContainer
+        {
+            Dock = DockStyle.Fill,
+            SplitterDistance = 270
+        };
+
+        var tree = new TreeView
+        {
+            Dock = DockStyle.Fill,
+            BorderStyle = BorderStyle.FixedSingle,
+            ImageList = VisualAssets.FileIcons,
+            ImageKey = "folder",
+            SelectedImageKey = "folder"
+        };
+
         var values = new ListView
         {
             Dock = DockStyle.Fill,
             View = View.Details,
             FullRowSelect = true,
-            GridLines = true
+            GridLines = true,
+            BorderStyle = BorderStyle.FixedSingle
         };
-        values.Columns.Add("Name", 220);
+
+        values.Columns.Add("Name", 200);
         values.Columns.Add("Type", 120);
-        values.Columns.Add("Data", 230);
+        values.Columns.Add("Data", 310);
+
+        if (fullSelf)
+        {
+            var root = new TreeNode("Computer");
+            var hkcu = new TreeNode("HKEY_CURRENT_USER") { Tag = (Registry.CurrentUser, "") };
+            hkcu.Nodes.Add(new TreeNode("..."));
+            var hklm = new TreeNode("HKEY_LOCAL_MACHINE") { Tag = (Registry.LocalMachine, "") };
+            hklm.Nodes.Add(new TreeNode("..."));
+            root.Nodes.Add(hkcu);
+            root.Nodes.Add(hklm);
+            tree.Nodes.Add(root);
+            root.Expand();
+
+            tree.BeforeExpand += (_, e) =>
+            {
+                if (e.Node?.Tag is not ValueTuple<RegistryKey, string> info)
+                    return;
+
+                if (e.Node.Nodes.Count == 1 && e.Node.Nodes[0].Text == "...")
+                {
+                    e.Node.Nodes.Clear();
+                    try
+                    {
+                        using var key = string.IsNullOrEmpty(info.Item2)
+                            ? info.Item1
+                            : info.Item1.OpenSubKey(info.Item2, writable: false);
+                        if (key is null)
+                            return;
+
+                        foreach (string sub in key.GetSubKeyNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase).Take(80))
+                        {
+                            string subPath = string.IsNullOrEmpty(info.Item2) ? sub : info.Item2 + "\\" + sub;
+                            var child = new TreeNode(sub) { Tag = (info.Item1, subPath) };
+                            child.Nodes.Add(new TreeNode("..."));
+                            e.Node.Nodes.Add(child);
+                        }
+                    }
+                    catch { }
+                }
+            };
+
+            tree.AfterSelect += (_, e) =>
+            {
+                if (e.Node is null)
+                    return;
+
+                pathBar.Text = e.Node.FullPath;
+                values.Items.Clear();
+
+                if (e.Node.Tag is not ValueTuple<RegistryKey, string> info)
+                    return;
+
+                try
+                {
+                    using var key = string.IsNullOrEmpty(info.Item2)
+                        ? info.Item1
+                        : info.Item1.OpenSubKey(info.Item2, writable: false);
+                    if (key is null)
+                        return;
+
+                    foreach (string name in key.GetValueNames())
+                    {
+                        string display = string.IsNullOrEmpty(name) ? "(Default)" : name;
+                        string kind = key.GetValueKind(name).ToString().ToUpperInvariant();
+                        object? raw = key.GetValue(name);
+                        string data = raw is byte[] bytes
+                            ? string.Join(" ", bytes.Take(16).Select(b => b.ToString("X2")))
+                            : (raw?.ToString() ?? "(value not set)");
+                        values.Items.Add(new ListViewItem([display, kind, data]));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    values.Items.Add(new ListViewItem(["(Access restricted)", "INFO", ex.Message]));
+                }
+            };
+
+            hkcu.Expand();
+        }
+        else
+        {
+            var root = new TreeNode("Computer");
+            root.Nodes.Add("HKEY_CLASSES_ROOT");
+
+            var hkcu = new TreeNode("HKEY_CURRENT_USER");
+            var hkcuSw = new TreeNode("Software");
+            var hkcuMs = new TreeNode("Microsoft");
+            var hkcuWin = new TreeNode("Windows");
+            var hkcuCv = new TreeNode("CurrentVersion");
+            var hkcuRun = new TreeNode("Run");
+            hkcuCv.Nodes.Add(hkcuRun);
+            hkcuCv.Nodes.Add("Explorer");
+            hkcuWin.Nodes.Add(hkcuCv);
+            hkcuMs.Nodes.Add(hkcuWin);
+            hkcuSw.Nodes.Add(hkcuMs);
+            hkcu.Nodes.Add(hkcuSw);
+
+            var hklm = new TreeNode("HKEY_LOCAL_MACHINE");
+            hklm.Nodes.Add("HARDWARE");
+            hklm.Nodes.Add("SOFTWARE");
+            hklm.Nodes.Add("SYSTEM");
+
+            root.Nodes.Add(hkcu);
+            root.Nodes.Add(hklm);
+            root.Nodes.Add("HKEY_USERS");
+            root.Nodes.Add("HKEY_CURRENT_CONFIG");
+
+            tree.Nodes.Add(root);
+            root.Expand();
+            hkcu.Expand();
+            hkcuSw.Expand();
+            hkcuMs.Expand();
+            hkcuWin.Expand();
+            hkcuCv.Expand();
+
+            string user = DeviceSeed.ExtractUser(device);
+
+            void ShowValues(string path)
+            {
+                pathBar.Text = path;
+                values.Items.Clear();
+                values.Items.Add(new ListViewItem(["(Default)", "REG_SZ", "(value not set)"]));
+
+                if (path.EndsWith(@"\Run", StringComparison.OrdinalIgnoreCase))
+                {
+                    values.Items.Add(new ListViewItem(["OneDrive", "REG_SZ", $@"""C:\Users\{user}\AppData\Local\Microsoft\OneDrive\OneDrive.exe"" /background"]));
+                    values.Items.Add(new ListViewItem(["SecurityHealth", "REG_EXPAND_SZ", @"%windir%\system32\SecurityHealthSystray.exe"]));
+                }
+                else if (path.EndsWith(@"\Explorer", StringComparison.OrdinalIgnoreCase))
+                {
+                    values.Items.Add(new ListViewItem(["Logon User Name", "REG_SZ", user]));
+                    values.Items.Add(new ListViewItem(["ShellState", "REG_BINARY", "24 00 00 00 3C 28 00 00"]));
+                }
+                else
+                {
+                    values.Items.Add(new ListViewItem(["HostAddress", "REG_SZ", device.IP]));
+                    values.Items.Add(new ListViewItem(["ClientOS", "REG_SZ", device.OS]));
+                }
+            }
+
+            tree.AfterSelect += (_, e) =>
+            {
+                if (e.Node is not null)
+                    ShowValues(e.Node.FullPath);
+            };
+
+            tree.SelectedNode = hkcuRun;
+            ShowValues(hkcuRun.FullPath);
+        }
 
         split.Panel1.Controls.Add(tree);
         split.Panel2.Controls.Add(values);
+
         Controls.Add(split);
-
-        var root = tree.Nodes.Add("Computer");
-        var hkcu = root.Nodes.Add("HKEY_CURRENT_USER");
-        var sw = hkcu.Nodes.Add("Software");
-        var ms = sw.Nodes.Add("Microsoft");
-        var win = ms.Nodes.Add("Windows");
-        var cv = win.Nodes.Add("CurrentVersion");
-        cv.Nodes.Add("Run");
-        cv.Nodes.Add("Explorer");
-        var hklm = root.Nodes.Add("HKEY_LOCAL_MACHINE");
-        hklm.Nodes.Add("SOFTWARE").Nodes.Add("Microsoft").Nodes.Add("Windows NT").Nodes.Add("CurrentVersion");
-        root.ExpandAll();
-
-        tree.AfterSelect += (_, e) =>
-        {
-            values.Items.Clear();
-            string path = e.Node?.FullPath ?? "";
-            if (path.EndsWith("Run", StringComparison.OrdinalIgnoreCase))
-            {
-                values.Items.Add(new ListViewItem(["OneDrive", "REG_SZ", "OneDrive.exe /background"]));
-            }
-            else if (path.EndsWith("CurrentVersion", StringComparison.OrdinalIgnoreCase))
-            {
-                values.Items.Add(new ListViewItem(["ProductName", "REG_SZ", device.OS]));
-                values.Items.Add(new ListViewItem(["RegisteredOwner", "REG_SZ", DeviceSeed.ExtractUser(device)]));
-            }
-            else
-            {
-                values.Items.Add(new ListViewItem(["(Default)", "REG_SZ", "(value not set)"]));
-            }
-        };
+        Controls.Add(pathBar);
     }
 }
 
 internal sealed class ActivityMonitorWindow : Form
 {
+    private readonly System.Windows.Forms.Timer timer = new() { Interval = 1000 };
+    private readonly Queue<int> cpuHistory = new();
+    private readonly Queue<int> netHistory = new();
+    private readonly Panel chartPanel = new();
+    private readonly ListBox feed = new();
+    private readonly Label statsLabel = new();
+    private readonly Random rng = new();
+    private long lastNetBytes;
+
     public ActivityMonitorWindow(Device device)
     {
-        Text = $"Activity Monitor - {device.UserPC} ({device.IP})";
-        ClientSize = new Size(760, 440);
-        StartPosition = FormStartPosition.CenterParent;
-        Icon = VisualAssets.AppIcon;
+        bool fullSelf = device.SelfDesktop && device.FullSelf;
 
-        var box = new TextBox
+        UI.Style(
+            this,
+            fullSelf
+                ? $"Activity Monitor — {Environment.MachineName} (Local Full Self)"
+                : $"Activity Monitor — {device.IP} ({device.UserPC})",
+            820,
+            520);
+
+        Icon = VisualAssets.ActivityIcon;
+
+        for (int i = 0; i < 40; i++)
         {
-            Dock = DockStyle.Fill,
-            Multiline = true,
-            ReadOnly = true,
-            ScrollBars = ScrollBars.Vertical,
-            Font = new Font("Consolas", 9.5f)
-        };
-        Controls.Add(box);
-
-        DateTime now = CountryTime.GetLocalTime(device.Country);
-        box.Text =
-            $"[{now.AddMinutes(-24):yyyy-MM-dd HH:mm:ss}] Session connected ({device.IP})\r\n" +
-            $"[{now.AddMinutes(-19):yyyy-MM-dd HH:mm:ss}] Active window: File Explorer\r\n" +
-            $"[{now.AddMinutes(-12):yyyy-MM-dd HH:mm:ss}] Active window: Microsoft Edge\r\n" +
-            $"[{now.AddMinutes(-5):yyyy-MM-dd HH:mm:ss}] Heartbeat acknowledged ({device.Status})\r\n" +
-            $"[{now:yyyy-MM-dd HH:mm:ss}] Monitoring active for {device.UserPC}\r\n";
-    }
-}
-
-internal sealed class SupportPreviewWindow : Form
-{
-    public SupportPreviewWindow(Device device)
-    {
-        Text = $"User Support - {device.UserPC} ({device.IP})";
-        ClientSize = new Size(520, 320);
-        StartPosition = FormStartPosition.CenterParent;
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MaximizeBox = false;
-        MinimizeBox = false;
-        Icon = VisualAssets.AppIcon;
-
-        var label = new Label
-        {
-            Text = $"Send a support notice to {device.UserPC} ({device.IP}):",
-            Left = 18,
-            Top = 18,
-            Width = 480
-        };
-
-        var titleBox = new TextBox { Left = 18, Top = 48, Width = 476, PlaceholderText = "Title" };
-        var bodyBox = new TextBox
-        {
-            Left = 18,
-            Top = 82,
-            Width = 476,
-            Height = 160,
-            Multiline = true,
-            ScrollBars = ScrollBars.Vertical,
-            PlaceholderText = "Message text"
-        };
-
-        var sendBtn = new Button { Text = "Send", Left = 326, Top = 262, Width = 80, Height = 28 };
-        var closeBtn = new Button { Text = "Close", Left = 414, Top = 262, Width = 80, Height = 28 };
-
-        sendBtn.Click += (_, _) =>
-        {
-            MessageBox.Show(this, $"Support message queued for {device.UserPC}.", Program.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
-            Close();
-        };
-        closeBtn.Click += (_, _) => Close();
-
-        Controls.AddRange([label, titleBox, bodyBox, sendBtn, closeBtn]);
-    }
-}
-
-internal sealed class LoginWindow : Form
-{
-    private const string ExpectedHash = "3718897173E725AB90902C29810C1A855D6037267A672D36407752AC5691DBD3";
-
-    private readonly TextBox userBox = new();
-    private readonly TextBox passBox = new();
-    private readonly Label errorLabel = new();
-
-    public LoginWindow()
-    {
-        Text = "Manage Sign In";
-        ClientSize = new Size(380, 210);
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        StartPosition = FormStartPosition.CenterParent;
-        MaximizeBox = false;
-        MinimizeBox = false;
-        Icon = VisualAssets.AppIcon;
-
-        var userLbl = new Label { Text = "Username:", Left = 22, Top = 24, Width = 90 };
-        userBox.SetBounds(118, 21, 236, 24);
-        userBox.Text = "admin";
-
-        var passLbl = new Label { Text = "Password:", Left = 22, Top = 64, Width = 90 };
-        passBox.SetBounds(118, 61, 236, 24);
-        passBox.UseSystemPasswordChar = true;
-
-        errorLabel.SetBounds(22, 102, 332, 32);
-        errorLabel.ForeColor = Color.Firebrick;
-
-        var okBtn = new Button { Text = "Sign In", Left = 186, Top = 154, Width = 80, Height = 28 };
-        var cancelBtn = new Button { Text = "Cancel", Left = 274, Top = 154, Width = 80, Height = 28, DialogResult = DialogResult.Cancel };
-
-        okBtn.Click += (_, _) => ValidateLogin();
-        AcceptButton = okBtn;
-        CancelButton = cancelBtn;
-
-        Controls.AddRange([userLbl, userBox, passLbl, passBox, errorLabel, okBtn, cancelBtn]);
-        Shown += (_, _) => passBox.Focus();
-    }
-
-    private void ValidateLogin()
-    {
-        string user = userBox.Text.Trim();
-        string pass = passBox.Text;
-        string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(pass)));
-
-        if (!string.Equals(user, "admin", StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(hash, ExpectedHash, StringComparison.OrdinalIgnoreCase))
-        {
-            errorLabel.Text = "Invalid username or password.";
-            passBox.Clear();
-            passBox.Focus();
-            return;
+            cpuHistory.Enqueue(fullSelf ? 0 : rng.Next(8, 35));
+            netHistory.Enqueue(fullSelf ? 0 : rng.Next(5, 40));
         }
 
-        DialogResult = DialogResult.OK;
-        Close();
-    }
-}
+        if (fullSelf)
+            lastNetBytes = GetLocalNetworkBytes();
 
-internal sealed class ManageWindow : Form
-{
-    private readonly List<Device> devices;
-    private readonly Action<string> log;
-    private readonly ListView list;
+        statsLabel.Dock = DockStyle.Top;
+        statsLabel.Height = 32;
+        statsLabel.Padding = new Padding(10, 6, 10, 0);
+        statsLabel.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
+        statsLabel.BackColor = SystemColors.Control;
 
-    public ManageWindow(List<Device> devices, Action<string> log)
-    {
-        this.devices = devices;
-        this.log = log;
+        chartPanel.Dock = DockStyle.Top;
+        chartPanel.Height = 210;
+        chartPanel.BackColor = Color.White;
+        typeof(Panel).GetProperty("DoubleBuffered", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?.SetValue(chartPanel, true);
 
-        Text = $"Manage Entries - {Program.AppName}";
-        ClientSize = new Size(1020, 560);
-        StartPosition = FormStartPosition.CenterParent;
-        Icon = VisualAssets.AppIcon;
+        chartPanel.Paint += (_, e) => DrawCharts(e.Graphics, chartPanel.ClientRectangle);
 
-        var bar = new FlowLayoutPanel
+        feed.Dock = DockStyle.Fill;
+        feed.Font = new Font("Consolas", 9.5F);
+        feed.BorderStyle = BorderStyle.FixedSingle;
+
+        string[] activities =
+        [
+            "Window focus: File Explorer",
+            "Window focus: Microsoft Edge",
+            "Heartbeat acknowledged",
+            "Clipboard state: idle",
+            "Desktop session active",
+            "Network socket healthy"
+        ];
+
+        void Step()
         {
-            Dock = DockStyle.Top,
-            Height = 44,
-            Padding = new Padding(8, 8, 8, 6),
-            WrapContents = false
-        };
+            int metric1;
+            int netKb;
 
-        var addBtn = new Button { Text = "Add", Width = 82, Height = 28 };
-        var editBtn = new Button { Text = "Edit", Width = 82, Height = 28 };
-        var delBtn = new Button { Text = "Delete", Width = 82, Height = 28 };
-        var gliBtn = new Button { Text = "Edit GLI", Width = 92, Height = 28 };
-        var closeBtn = new Button { Text = "Close", Width = 82, Height = 28 };
-
-        bar.Controls.AddRange([addBtn, editBtn, delBtn, gliBtn, closeBtn]);
-
-        list = UI.Grid();
-        Controls.Add(list);
-        Controls.Add(bar);
-
-        addBtn.Click += (_, _) => AddDevice();
-        editBtn.Click += (_, _) => EditDevice();
-        delBtn.Click += (_, _) => DeleteDevice();
-        gliBtn.Click += (_, _) =>
-        {
-            using var editor = new GliEditor();
-            editor.ShowDialog(this);
-        };
-        closeBtn.Click += (_, _) => Close();
-        list.DoubleClick += (_, _) => EditDevice();
-
-        RefreshList();
-    }
-
-    private void RefreshList() => UI.RefreshGrid(list, devices);
-
-    private void AddDevice()
-    {
-        using var editor = new DeviceEditor(null);
-        if (editor.ShowDialog(this) != DialogResult.OK)
-            return;
-
-        devices.Add(editor.Result);
-        Store.Save(devices);
-        RefreshList();
-        log($"Added {editor.Result.UserPC}");
-    }
-
-    private void EditDevice()
-    {
-        var selected = UI.Selected(list);
-        if (selected is null)
-            return;
-
-        int index = devices.IndexOf(selected);
-        if (index < 0)
-            return;
-
-        using var editor = new DeviceEditor(selected);
-        if (editor.ShowDialog(this) != DialogResult.OK)
-            return;
-
-        devices[index] = editor.Result;
-        Store.Save(devices);
-        RefreshList();
-        log($"Updated {editor.Result.UserPC}");
-    }
-
-    private void DeleteDevice()
-    {
-        var selected = UI.Selected(list);
-        if (selected is null)
-            return;
-
-        if (MessageBox.Show(this, $"Delete {selected.UserPC}?", Program.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
-            return;
-
-        devices.Remove(selected);
-        Store.Save(devices);
-        RefreshList();
-        log($"Deleted {selected.UserPC}");
-    }
-}
-
-internal sealed class GliEditor : Form
-{
-    private readonly TextBox box = new();
-
-    public GliEditor()
-    {
-        Text = "Edit GLI Text";
-        ClientSize = new Size(560, 360);
-        StartPosition = FormStartPosition.CenterParent;
-        Icon = VisualAssets.AppIcon;
-
-        box.Dock = DockStyle.Fill;
-        box.Multiline = true;
-        box.ScrollBars = ScrollBars.Vertical;
-        box.Font = new Font("Consolas", 10f);
-        box.Text = Store.LoadGli();
-
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = 44 };
-        var saveBtn = new Button { Text = "Save", Width = 84, Height = 28, Left = 374, Top = 8 };
-        var cancelBtn = new Button { Text = "Cancel", Width = 84, Height = 28, Left = 464, Top = 8, DialogResult = DialogResult.Cancel };
-        saveBtn.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
-        cancelBtn.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
-
-        saveBtn.Click += (_, _) =>
-        {
-            Store.SaveGli(box.Text);
-            DialogResult = DialogResult.OK;
-            Close();
-        };
-
-        footer.Controls.AddRange([saveBtn, cancelBtn]);
-        Controls.Add(box);
-        Controls.Add(footer);
-    }
-}
-
-internal sealed class DeviceEditor : Form
-{
-    private readonly TextBox ipBox = new();
-    private readonly TextBox tagBox = new();
-    private readonly TextBox userPcBox = new();
-    private readonly TextBox verBox = new();
-    private readonly TextBox statusBox = new();
-    private readonly TextBox userStatusBox = new();
-    private readonly TextBox countryBox = new();
-    private readonly TextBox osBox = new();
-    private readonly TextBox accountBox = new();
-
-    private readonly ToggleSwitch glitchToggle = new();
-    private readonly ToggleSwitch selfToggle = new();
-    private readonly ToggleSwitch fullSelfToggle = new();
-    private readonly ToggleSwitch showLoginToggle = new();
-    private readonly ToggleSwitch autoCloseLoginToggle = new();
-    private readonly ComboBox winVerCombo = new();
-    private readonly TextBox loginNameBox = new();
-    private readonly TextBox loginPassBox = new();
-    private readonly TextBox wallpaperBox = new();
-    private readonly ToggleSwitch showDesktopToggle = new();
-    private readonly ToggleSwitch close20sToggle = new();
-
-    public Device Result { get; private set; } = new();
-
-    public DeviceEditor(Device? existing)
-    {
-        Text = existing is null ? "Add Entry" : "Edit Entry";
-        ClientSize = new Size(560, 640);
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        StartPosition = FormStartPosition.CenterParent;
-        MaximizeBox = false;
-        MinimizeBox = false;
-        Icon = VisualAssets.AppIcon;
-
-        var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(16) };
-        var grid = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            ColumnCount = 2
-        };
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 175));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-
-        winVerCombo.DropDownStyle = ComboBoxStyle.DropDownList;
-        winVerCombo.Items.AddRange(["Windows 11", "Windows 10", "Windows 7"]);
-
-        var wallPanel = new Panel { Height = 26, Dock = DockStyle.Fill };
-        var browseBtn = new Button { Text = "Browse...", Width = 78, Dock = DockStyle.Right };
-        wallpaperBox.Dock = DockStyle.Fill;
-        wallPanel.Controls.Add(wallpaperBox);
-        wallPanel.Controls.Add(browseBtn);
-
-        browseBtn.Click += (_, _) =>
-        {
-            using var dlg = new OpenFileDialog
+            if (fullSelf)
             {
-                Filter = "Image Files|*.png;*.jpg;*.jpeg;*.bmp;*.webp|All Files|*.*"
-            };
-            if (dlg.ShowDialog(this) == DialogResult.OK)
-            {
-                try
-                {
-                    wallpaperBox.Text = Store.SaveWallpaperCopy(dlg.FileName);
-                }
-                catch
-                {
-                    wallpaperBox.Text = dlg.FileName;
-                }
+                int procCount = Process.GetProcesses().Length;
+                metric1 = Math.Clamp(procCount / 3, 5, 100);
+                long nowBytes = GetLocalNetworkBytes();
+                netKb = (int)Math.Clamp((nowBytes - lastNetBytes) / 1024, 0, 100);
+                lastNetBytes = nowBytes;
+
+                statsLabel.Text = $"Local PC: {Environment.MachineName}  |  Processes: {procCount}  |  Network: {netKb} KB/s  |  Cores: {Environment.ProcessorCount}";
+                feed.Items.Insert(0, $"{DateTime.Now:HH:mm:ss}  Local telemetry sampled ({procCount} processes, {netKb} KB/s)");
             }
-        };
-
-        void AddRow(string label, Control ctrl)
-        {
-            int r = grid.RowCount++;
-            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            var lbl = new Label
+            else
             {
-                Text = label,
-                AutoSize = true,
-                Anchor = AnchorStyles.Left,
-                Margin = new Padding(0, 6, 8, 6)
-            };
-            ctrl.Margin = new Padding(0, 4, 0, 4);
-            if (ctrl is TextBox or ComboBox or Panel)
-                ctrl.Dock = DockStyle.Fill;
-            grid.Controls.Add(lbl, 0, r);
-            grid.Controls.Add(ctrl, 1, r);
+                metric1 = rng.Next(6, 48);
+                netKb = rng.Next(4, 65);
+                statsLabel.Text = $"Host: {device.IP}  |  CPU: {metric1}%  |  Network: {netKb} KB/s  |  Status: {device.UserStatus}";
+                feed.Items.Insert(0, $"{DateTime.Now:HH:mm:ss}  {activities[rng.Next(activities.Length)]}");
+            }
+
+            cpuHistory.Dequeue();
+            cpuHistory.Enqueue(metric1);
+
+            netHistory.Dequeue();
+            netHistory.Enqueue(netKb);
+
+            if (feed.Items.Count > 50)
+                feed.Items.RemoveAt(feed.Items.Count - 1);
+
+            chartPanel.Invalidate();
         }
 
-        AddRow("IP Address", ipBox);
-        AddRow("Tag", tagBox);
-        AddRow("User@PC", userPcBox);
-        AddRow("Version", verBox);
-        AddRow("Status", statusBox);
-        AddRow("User Status", userStatusBox);
-        AddRow("Country", countryBox);
-        AddRow("Operating System", osBox);
-        AddRow("Account Type", accountBox);
-        AddRow("Glitch", glitchToggle);
-        AddRow("Self", selfToggle);
-        AddRow("Full Self", fullSelfToggle);
-        AddRow("Show login screen", showLoginToggle);
-        AddRow("Close automatically", autoCloseLoginToggle);
-        AddRow("Windows version", winVerCombo);
-        AddRow("Login name", loginNameBox);
-        AddRow("Login password", loginPassBox);
-        AddRow("Wallpaper (optional)", wallPanel);
-        AddRow("Show desktop", showDesktopToggle);
-        AddRow("Close after 20 seconds", close20sToggle);
-
-        scroll.Controls.Add(grid);
-
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = 46 };
-        var saveBtn = new Button { Text = "Save", Width = 86, Height = 28, Left = 368, Top = 9 };
-        var cancelBtn = new Button { Text = "Cancel", Width = 86, Height = 28, Left = 460, Top = 9, DialogResult = DialogResult.Cancel };
-        footer.Controls.AddRange([saveBtn, cancelBtn]);
-
-        Controls.Add(scroll);
-        Controls.Add(footer);
-
-        Device d = existing ?? new Device
-        {
-            Status = "Connected",
-            UserStatus = "Active",
-            AccountType = "User",
-            LoginWindowsVersion = "Windows 10",
-            LoginPassword = "Bradon123"
-        };
-
-        ipBox.Text = d.IP;
-        tagBox.Text = d.Tag;
-        userPcBox.Text = d.UserPC;
-        verBox.Text = d.Version;
-        statusBox.Text = d.Status;
-        userStatusBox.Text = d.UserStatus;
-        countryBox.Text = d.Country;
-        osBox.Text = d.OS;
-        accountBox.Text = d.AccountType;
-        glitchToggle.Checked = d.Glitch;
-        selfToggle.Checked = d.SelfDesktop;
-        fullSelfToggle.Checked = d.FullSelf;
-        showLoginToggle.Checked = d.ShowLoginScreen;
-        autoCloseLoginToggle.Checked = d.AutoCloseLogin;
-        winVerCombo.SelectedItem = WallpaperStudio.NormalizeVersion(d.LoginWindowsVersion);
-        loginNameBox.Text = d.LoginDisplayName;
-        loginPassBox.Text = string.IsNullOrWhiteSpace(d.LoginPassword) ? "Bradon123" : d.LoginPassword;
-        wallpaperBox.Text = d.LoginWallpaperPath;
-        showDesktopToggle.Checked = d.ShowDesktop;
-        close20sToggle.Checked = d.CloseDesktopAfter20s;
-
-        saveBtn.Click += (_, _) =>
-        {
-            Result = new Device
-            {
-                IP = ipBox.Text.Trim(),
-                Tag = tagBox.Text.Trim(),
-                UserPC = userPcBox.Text.Trim(),
-                Version = verBox.Text.Trim(),
-                Status = statusBox.Text.Trim(),
-                UserStatus = userStatusBox.Text.Trim(),
-                Country = countryBox.Text.Trim(),
-                OS = osBox.Text.Trim(),
-                AccountType = accountBox.Text.Trim(),
-                Glitch = glitchToggle.Checked,
-                SelfDesktop = selfToggle.Checked,
-                FullSelf = fullSelfToggle.Checked,
-                ShowLoginScreen = showLoginToggle.Checked,
-                AutoCloseLogin = autoCloseLoginToggle.Checked,
-                LoginWindowsVersion = winVerCombo.SelectedItem?.ToString() ?? "Windows 10",
-                LoginDisplayName = loginNameBox.Text.Trim(),
-                LoginPassword = string.IsNullOrWhiteSpace(loginPassBox.Text) ? "Bradon123" : loginPassBox.Text,
-                LoginWallpaperPath = wallpaperBox.Text.Trim(),
-                ShowDesktop = showDesktopToggle.Checked,
-                CloseDesktopAfter20s = close20sToggle.Checked
-            };
-
-            DialogResult = DialogResult.OK;
-            Close();
-        };
-
-        AcceptButton = saveBtn;
-        CancelButton = cancelBtn;
-    }
-}
-
-internal sealed class InsightsWindow : Form
-{
-    private readonly Func<int> countProvider;
-    private readonly Func<string[]> eventsProvider;
-    private readonly Label summaryLabel = new();
-    private readonly TextBox logBox = new();
-    private readonly System.Windows.Forms.Timer timer = new() { Interval = 1500 };
-
-    public InsightsWindow(Func<int> countProvider, Func<string[]> eventsProvider)
-    {
-        this.countProvider = countProvider;
-        this.eventsProvider = eventsProvider;
-
-        Text = $"Insights - {Program.AppName}";
-        ClientSize = new Size(680, 440);
-        StartPosition = FormStartPosition.CenterParent;
-        Icon = VisualAssets.AppIcon;
-
-        summaryLabel.Dock = DockStyle.Top;
-        summaryLabel.Height = 36;
-        summaryLabel.Padding = new Padding(12, 8, 12, 6);
-        summaryLabel.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
-
-        logBox.Dock = DockStyle.Fill;
-        logBox.Multiline = true;
-        logBox.ReadOnly = true;
-        logBox.ScrollBars = ScrollBars.Vertical;
-        logBox.Font = new Font("Consolas", 9.5f);
-
-        Controls.Add(logBox);
-        Controls.Add(summaryLabel);
-
-        timer.Tick += (_, _) => RefreshView();
+        Step();
+        timer.Tick += (_, _) => Step();
         timer.Start();
 
         FormClosed += (_, _) =>
@@ -5822,12 +7542,1245 @@ internal sealed class InsightsWindow : Form
             timer.Dispose();
         };
 
-        RefreshView();
+        Controls.Add(feed);
+        Controls.Add(chartPanel);
+        Controls.Add(statsLabel);
     }
 
-    private void RefreshView()
+    private static long GetLocalNetworkBytes()
     {
-        summaryLabel.Text = $"Connected entries: {countProvider()}";
-        logBox.Text = string.Join(Environment.NewLine, eventsProvider());
+        long total = 0;
+        try
+        {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up)
+                    continue;
+                var stats = ni.GetIPv4Statistics();
+                total += stats.BytesReceived + stats.BytesSent;
+            }
+        }
+        catch { }
+        return total;
+    }
+
+    private void DrawCharts(Graphics g, Rectangle bounds)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.White);
+
+        int halfW = (bounds.Width - 30) / 2;
+        var leftRect = new Rectangle(10, 12, halfW, bounds.Height - 24);
+        var rightRect = new Rectangle(leftRect.Right + 10, 12, halfW, bounds.Height - 24);
+
+        DrawSingleChart(g, leftRect, "System Load (%)", cpuHistory.ToArray(), Color.FromArgb(0, 120, 215));
+        DrawSingleChart(g, rightRect, "Network I/O (KB/s)", netHistory.ToArray(), Color.FromArgb(22, 163, 74));
+    }
+
+    private static void DrawSingleChart(Graphics g, Rectangle rect, string title, int[] values, Color color)
+    {
+        using var border = new Pen(Color.FromArgb(200, 200, 200));
+        using var gridPen = new Pen(Color.FromArgb(238, 238, 238));
+        using var linePen = new Pen(color, 2f);
+        using var fillBrush = new SolidBrush(Color.FromArgb(35, color));
+        using var titleFont = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+
+        g.DrawRectangle(border, rect);
+        g.DrawString(title, titleFont, Brushes.Black, rect.X + 6, rect.Y + 4);
+
+        var plot = new Rectangle(rect.X + 6, rect.Y + 24, rect.Width - 12, rect.Height - 30);
+        for (int i = 1; i <= 3; i++)
+        {
+            int y = plot.Y + (plot.Height * i / 4);
+            g.DrawLine(gridPen, plot.Left, y, plot.Right, y);
+        }
+
+        if (values.Length < 2)
+            return;
+
+        var pts = new PointF[values.Length];
+        for (int i = 0; i < values.Length; i++)
+        {
+            float x = plot.Left + (plot.Width * i / (float)(values.Length - 1));
+            float y = plot.Bottom - (plot.Height * Math.Clamp(values[i], 0, 100) / 100f);
+            pts[i] = new PointF(x, y);
+        }
+
+        var poly = new PointF[pts.Length + 2];
+        poly[0] = new PointF(plot.Left, plot.Bottom);
+        Array.Copy(pts, 0, poly, 1, pts.Length);
+        poly[^1] = new PointF(plot.Right, plot.Bottom);
+
+        g.FillPolygon(fillBrush, poly);
+        g.DrawLines(linePen, pts);
+    }
+}
+
+internal sealed class SupportPreviewWindow : Form
+{
+    public SupportPreviewWindow(Device device)
+    {
+        bool fullSelf = device.SelfDesktop && device.FullSelf;
+
+        UI.Style(
+            this,
+            fullSelf ? $"Support Preview — {Environment.MachineName} (Local Full Self)" : $"Support Preview — {device.IP}",
+            540,
+            360);
+
+        Icon = VisualAssets.SupportIcon;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+
+        string text;
+        if (fullSelf)
+        {
+            var uptime = TimeSpan.FromMilliseconds(Environment.TickCount64);
+            string drives = string.Join(", ", DriveInfo.GetDrives().Where(d => d.IsReady).Select(d => d.Name.TrimEnd('\\')));
+            text =
+                $"Local PC Support Overview (Full Self){Environment.NewLine}" +
+                $"----------------------------------------{Environment.NewLine}" +
+                $"Computer Name:     {Environment.MachineName}{Environment.NewLine}" +
+                $"Signed-In User:    {Environment.UserDomainName}\\{Environment.UserName}{Environment.NewLine}" +
+                $"Operating System:  {Environment.OSVersion}{Environment.NewLine}" +
+                $"CPU Cores:         {Environment.ProcessorCount}{Environment.NewLine}" +
+                $"System Uptime:     {(int)uptime.TotalHours}h {uptime.Minutes}m{Environment.NewLine}" +
+                $"Ready Drives:      {drives}{Environment.NewLine}{Environment.NewLine}" +
+                $"Support Channel:   Local Teaching Mode Active";
+        }
+        else
+        {
+            text =
+                $"Remote Support Session Overview{Environment.NewLine}" +
+                $"----------------------------------------{Environment.NewLine}" +
+                $"IP Address:        {device.IP}{Environment.NewLine}" +
+                $"User@PC:           {device.UserPC}{Environment.NewLine}" +
+                $"Operating System:  {device.OS}{Environment.NewLine}" +
+                $"Country:           {device.Country}{Environment.NewLine}" +
+                $"Account Type:      {device.AccountType}{Environment.NewLine}" +
+                $"Client Status:     {device.Status} ({device.UserStatus}){Environment.NewLine}{Environment.NewLine}" +
+                $"Support Channel:   Ready";
+        }
+
+        var box = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            ReadOnly = true,
+            BackColor = Color.White,
+            Font = new Font("Segoe UI", 9.5F),
+            BorderStyle = BorderStyle.None,
+            Text = text
+        };
+
+        var panel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16), BackColor = Color.White };
+        panel.Controls.Add(box);
+
+        var close = new Button
+        {
+            Text = "Close",
+            Dock = DockStyle.Bottom,
+            Height = 32,
+            DialogResult = DialogResult.OK
+        };
+
+        Controls.Add(panel);
+        Controls.Add(close);
+        AcceptButton = close;
+        CancelButton = close;
+    }
+}
+
+internal sealed class LoginWindow : Form
+{
+    public LoginWindow()
+    {
+        UI.Style(
+            this,
+            "Manage — Administrator login",
+            385,
+            230);
+
+        FormBorderStyle =
+            FormBorderStyle.FixedDialog;
+
+        MaximizeBox = MinimizeBox = false;
+
+        StartPosition =
+            FormStartPosition.CenterParent;
+
+        var user = new TextBox
+        {
+            Width = 220
+        };
+
+        var pass = new TextBox
+        {
+            Width = 220,
+            UseSystemPasswordChar = true
+        };
+
+        var login = new Button
+        {
+            Text = "Login",
+            AutoSize = true
+        };
+
+        var cancel = new Button
+        {
+            Text = "Cancel",
+            DialogResult = DialogResult.Cancel,
+            AutoSize = true
+        };
+
+        var table = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(16),
+            ColumnCount = 2,
+            RowCount = 4
+        };
+
+        table.ColumnStyles.Add(
+            new ColumnStyle(SizeType.Absolute, 90));
+
+        table.ColumnStyles.Add(
+            new ColumnStyle(SizeType.Percent, 100));
+
+        table.Controls.Add(
+            new Label
+            {
+                Text = "Username:",
+                AutoSize = true,
+                Anchor = AnchorStyles.Left
+            },
+            0,
+            0);
+
+        table.Controls.Add(user, 1, 0);
+
+        table.Controls.Add(
+            new Label
+            {
+                Text = "Password:",
+                AutoSize = true,
+                Anchor = AnchorStyles.Left
+            },
+            0,
+            1);
+
+        table.Controls.Add(pass, 1, 1);
+
+        var buttons = new FlowLayoutPanel
+        {
+            AutoSize = true
+        };
+
+        buttons.Controls.AddRange([login, cancel]);
+
+        table.Controls.Add(buttons, 1, 2);
+
+        var note = new Label
+        {
+            Text = "Service-desktop, authorised only.",
+            AutoSize = true,
+            ForeColor = Color.DimGray
+        };
+
+        table.Controls.Add(note, 0, 3);
+        table.SetColumnSpan(note, 2);
+
+        Controls.Add(table);
+
+        AcceptButton = login;
+        CancelButton = cancel;
+
+        login.Click += (_, _) =>
+        {
+            if (
+                user.Text == "admin" &&
+                CryptographicOperations.FixedTimeEquals(
+                    SHA256.HashData(
+                        Encoding.UTF8.GetBytes(pass.Text)),
+
+                    Convert.FromHexString(
+                        "3718897173E725AB90902C29810C1A855D6037267A672D36407752AC5691DBD3")))
+            {
+                DialogResult = DialogResult.OK;
+                Close();
+            }
+            else
+            {
+                MessageBox.Show(
+                    this,
+                    "Invalid username or password.",
+                    "Login failed",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+
+                pass.Clear();
+                pass.Focus();
+            }
+        };
+    }
+}
+
+internal sealed class ManageWindow : Form
+{
+    private List<Device> records;
+
+    private readonly ListView grid = UI.Grid();
+
+    private readonly Action<string> log;
+
+    private readonly Button edit =
+        new()
+        {
+            Text = "Edit",
+            AutoSize = true
+        };
+
+    private readonly Button remove =
+        new()
+        {
+            Text = "Remove",
+            AutoSize = true
+        };
+
+    public ManageWindow(
+        List<Device> initial,
+        Action<string> logAction)
+    {
+        records = new List<Device>(initial);
+        log = logAction;
+
+        UI.Style(
+            this,
+            "Manage device records",
+            1150,
+            480);
+
+        StartPosition =
+            FormStartPosition.CenterParent;
+
+        var buttons = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 42,
+            Padding = new Padding(6),
+            BackColor = SystemColors.Control
+        };
+
+        var add = new Button
+        {
+            Text = "Add device",
+            AutoSize = true
+        };
+
+        var gli = new Button
+        {
+            Text = "gli",
+            AutoSize = true
+        };
+
+        var close = new Button
+        {
+            Text = "Close",
+            AutoSize = true
+        };
+
+        buttons.Controls.AddRange(
+            [add, edit, remove, gli, close]);
+
+        Controls.Add(grid);
+        Controls.Add(buttons);
+
+        add.Click += (_, _) => Edit(null);
+        gli.Click += (_, _) => EditGli();
+
+        edit.Click += (_, _) =>
+        {
+            if (UI.Selected(grid) is Device d)
+                Edit(d);
+        };
+
+        remove.Click += (_, _) => Remove();
+
+        close.Click += (_, _) => Close();
+
+        grid.DoubleClick += (_, _) =>
+        {
+            if (UI.Selected(grid) is Device d)
+                Edit(d);
+        };
+
+        grid.SelectedIndexChanged += (_, _) =>
+            UpdateButtons();
+
+        Refresh();
+    }
+
+    private void UpdateButtons()
+    {
+        edit.Enabled =
+            remove.Enabled =
+                UI.Selected(grid) != null;
+    }
+
+    private new void Refresh()
+    {
+        UI.RefreshGrid(grid, records);
+        UpdateButtons();
+    }
+
+    private void Commit(
+        List<Device> updated,
+        string message)
+    {
+        try
+        {
+            Store.Save(updated);
+
+            records = updated;
+
+            Refresh();
+
+            log(message);
+        }
+        catch (Exception ex)
+        {
+            UI.Error(this, ex);
+        }
+    }
+
+    private void Edit(Device? existing)
+    {
+        using var dialog =
+            new DeviceEditor(existing);
+
+        if (dialog.ShowDialog(this) != DialogResult.OK ||
+            dialog.Result is not Device result)
+            return;
+
+        var updated = new List<Device>(records);
+
+        if (existing is null)
+            updated.Add(result);
+        else
+            updated[updated.IndexOf(existing)] = result;
+
+        Commit(
+            updated,
+            existing is null
+                ? "Client data added"
+                : "Client data edited");
+    }
+
+    private void Remove()
+    {
+        if (UI.Selected(grid) is not Device selected)
+            return;
+
+        if (MessageBox.Show(
+                this,
+                "Remove this client record?",
+                "Confirm removal",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question)
+            != DialogResult.Yes)
+            return;
+
+        var updated = new List<Device>(records);
+
+        updated.Remove(selected);
+
+        Commit(updated, "Client data removed");
+    }
+
+    private void EditGli()
+    {
+        try
+        {
+            using var dialog = new GliEditor(Store.LoadGli());
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+                return;
+
+            Store.SaveGli(dialog.ContentText);
+            log("GLI text updated");
+        }
+        catch (Exception ex)
+        {
+            UI.Error(this, ex);
+        }
+    }
+}
+
+internal sealed class GliEditor : Form
+{
+    private readonly TextBox input = new();
+
+    public string ContentText => input.Text;
+
+    public GliEditor(string initialText)
+    {
+        UI.Style(
+            this,
+            "gli — Command output",
+            620,
+            400);
+
+        StartPosition = FormStartPosition.CenterParent;
+
+        input.Dock = DockStyle.Fill;
+        input.Multiline = true;
+        input.AcceptsReturn = true;
+        input.AcceptsTab = true;
+        input.WordWrap = true;
+        input.ScrollBars = ScrollBars.Vertical;
+        input.Font = new Font("Consolas", 10F);
+        input.Text = initialText;
+
+        var contentPanel = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(12)
+        };
+        contentPanel.Controls.Add(input);
+
+        var save = new Button
+        {
+            Text = "Save",
+            AutoSize = true,
+            DialogResult = DialogResult.OK
+        };
+
+        var cancel = new Button
+        {
+            Text = "Cancel",
+            AutoSize = true,
+            DialogResult = DialogResult.Cancel
+        };
+
+        var bar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 44,
+            FlowDirection = FlowDirection.RightToLeft,
+            Padding = new Padding(12, 8, 12, 8),
+            BackColor = SystemColors.Control
+        };
+
+        bar.Controls.AddRange([cancel, save]);
+
+        Controls.Add(contentPanel);
+        Controls.Add(bar);
+
+        CancelButton = cancel;
+    }
+}
+
+internal sealed class DeviceEditor : Form
+{
+    public Device? Result { get; private set; }
+
+    public DeviceEditor(Device? current)
+    {
+        UI.Style(
+            this,
+            current is null
+                ? "Add device"
+                : "Edit device",
+            540,
+            600);
+
+        StartPosition =
+            FormStartPosition.CenterParent;
+
+        FormBorderStyle =
+            FormBorderStyle.FixedDialog;
+
+        MaximizeBox = MinimizeBox = false;
+
+        var table = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 22,
+            Padding = new Padding(16)
+        };
+
+        table.ColumnStyles.Add(
+            new ColumnStyle(SizeType.Absolute, 145));
+
+        table.ColumnStyles.Add(
+            new ColumnStyle(SizeType.Percent, 100));
+
+        for (int i = 0; i < 9; i++)
+            table.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+
+        var fields = new TextBox[9];
+        var values = current?.Values() ?? new string[9];
+
+        for (int i = 0; i < 9; i++)
+        {
+            fields[i] = new TextBox
+            {
+                Text = values[i] ?? "",
+                Dock = DockStyle.Fill,
+                MaxLength = 300
+            };
+
+            table.Controls.Add(
+                new Label
+                {
+                    Text = UI.Headers[i] + ":",
+                    Anchor = AnchorStyles.Left,
+                    AutoSize = true
+                },
+                0,
+                i);
+
+            table.Controls.Add(fields[i], 1, i);
+        }
+
+        // Row 9: Glitch toggle
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+        var glitchToggle = new ToggleSwitch
+        {
+            Checked = current?.Glitch ?? false,
+            Anchor = AnchorStyles.Left
+        };
+        table.Controls.Add(
+            new Label { Text = "Glitch:", Anchor = AnchorStyles.Left, AutoSize = true },
+            0, 9);
+        table.Controls.Add(glitchToggle, 1, 9);
+
+        // Row 10: Self (local PC desktop preview) toggle
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+        var selfToggle = new ToggleSwitch
+        {
+            Checked = current?.SelfDesktop ?? false,
+            Anchor = AnchorStyles.Left
+        };
+        table.Controls.Add(
+            new Label { Text = "Self:", Anchor = AnchorStyles.Left, AutoSize = true },
+            0, 10);
+        table.Controls.Add(selfToggle, 1, 10);
+
+        // Row 11: Full Self toggle (only visible when Self is enabled)
+        var fullSelfRowStyle = new RowStyle(SizeType.Absolute, 32);
+        table.RowStyles.Add(fullSelfRowStyle);
+        var fullSelfLabel = new Label
+        {
+            Text = "Full Self:",
+            Anchor = AnchorStyles.Left,
+            AutoSize = true
+        };
+        var fullSelfToggle = new ToggleSwitch
+        {
+            Checked = (current?.SelfDesktop ?? false) && (current?.FullSelf ?? false),
+            Anchor = AnchorStyles.Left
+        };
+        table.Controls.Add(fullSelfLabel, 0, 11);
+        table.Controls.Add(fullSelfToggle, 1, 11);
+
+        // Row 12: Show login screen toggle
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+        var loginToggle = new ToggleSwitch
+        {
+            Checked = current?.ShowLoginScreen ?? false,
+            Anchor = AnchorStyles.Left
+        };
+        table.Controls.Add(
+            new Label { Text = "Show login screen:", Anchor = AnchorStyles.Left, AutoSize = true },
+            0, 12);
+        table.Controls.Add(loginToggle, 1, 12);
+
+        // Row 13: Close automatically toggle (only when login screen is enabled)
+        var autoCloseRowStyle = new RowStyle(SizeType.Absolute, 32);
+        table.RowStyles.Add(autoCloseRowStyle);
+        var autoCloseLabel = new Label
+        {
+            Text = "Close automatically:",
+            Anchor = AnchorStyles.Left,
+            AutoSize = true
+        };
+        var autoCloseToggle = new ToggleSwitch
+        {
+            Checked = current?.AutoCloseLogin ?? false,
+            Anchor = AnchorStyles.Left
+        };
+        table.Controls.Add(autoCloseLabel, 0, 13);
+        table.Controls.Add(autoCloseToggle, 1, 13);
+
+        // Row 14: Windows version (conditional)
+        var versionRowStyle = new RowStyle(SizeType.Absolute, 32);
+        table.RowStyles.Add(versionRowStyle);
+        var versionLabel = new Label
+        {
+            Text = "Windows version:",
+            Anchor = AnchorStyles.Left,
+            AutoSize = true
+        };
+        var versionCombo = new ComboBox
+        {
+            Dock = DockStyle.Fill,
+            DropDownStyle = ComboBoxStyle.DropDownList
+        };
+        versionCombo.Items.AddRange(["Windows 7", "Windows 10", "Windows 11"]);
+        string initialVer = WallpaperStudio.NormalizeVersion(current?.LoginWindowsVersion);
+        versionCombo.SelectedItem = initialVer;
+        table.Controls.Add(versionLabel, 0, 14);
+        table.Controls.Add(versionCombo, 1, 14);
+
+        // Row 15: Login screen name (conditional)
+        var loginNameRowStyle = new RowStyle(SizeType.Absolute, 32);
+        table.RowStyles.Add(loginNameRowStyle);
+        var loginNameLabel = new Label
+        {
+            Text = "Login name:",
+            Anchor = AnchorStyles.Left,
+            AutoSize = true
+        };
+        var loginNameBox = new TextBox
+        {
+            Text = current?.LoginDisplayName ?? "",
+            Dock = DockStyle.Fill,
+            MaxLength = 120,
+            PlaceholderText = "Name shown on login screen"
+        };
+        table.Controls.Add(loginNameLabel, 0, 15);
+        table.Controls.Add(loginNameBox, 1, 15);
+
+        // Row 16: Login password (conditional)
+        var loginPwdRowStyle = new RowStyle(SizeType.Absolute, 32);
+        table.RowStyles.Add(loginPwdRowStyle);
+        var loginPwdLabel = new Label
+        {
+            Text = "Login password:",
+            Anchor = AnchorStyles.Left,
+            AutoSize = true
+        };
+        var loginPwdBox = new TextBox
+        {
+            Text = string.IsNullOrEmpty(current?.LoginPassword) ? "Bradon123" : current.LoginPassword,
+            Dock = DockStyle.Fill,
+            MaxLength = 128,
+            PlaceholderText = "Password for dummy login screen"
+        };
+        table.Controls.Add(loginPwdLabel, 0, 16);
+        table.Controls.Add(loginPwdBox, 1, 16);
+
+        // Row 17: Upload wallpaper (optional, conditional)
+        var wallpaperRowStyle = new RowStyle(SizeType.Absolute, 36);
+        table.RowStyles.Add(wallpaperRowStyle);
+        var wallpaperLabel = new Label
+        {
+            Text = "Wallpaper (optional):",
+            Anchor = AnchorStyles.Left,
+            AutoSize = true
+        };
+
+        string selectedWallpaperPath = current?.LoginWallpaperPath ?? "";
+
+        var wallpaperPanel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            WrapContents = false,
+            AutoSize = false,
+            Margin = new Padding(0)
+        };
+
+        var uploadBtn = new Button
+        {
+            Text = "Upload wallpaper",
+            AutoSize = true
+        };
+
+        var clearWallBtn = new Button
+        {
+            Text = "Clear",
+            AutoSize = true,
+            Visible = !string.IsNullOrWhiteSpace(selectedWallpaperPath)
+        };
+
+        var wallStatus = new Label
+        {
+            AutoSize = true,
+            ForeColor = Color.DimGray,
+            Padding = new Padding(4, 6, 0, 0),
+            Text = string.IsNullOrWhiteSpace(selectedWallpaperPath)
+                ? "Online HD (shuffled)"
+                : Path.GetFileName(selectedWallpaperPath)
+        };
+
+        uploadBtn.Click += (_, _) =>
+        {
+            using var ofd = new OpenFileDialog
+            {
+                Title = "Select login screen wallpaper",
+                Filter = "Image files (*.jpg;*.jpeg;*.png;*.bmp)|*.jpg;*.jpeg;*.png;*.bmp|All files (*.*)|*.*"
+            };
+
+            if (ofd.ShowDialog(this) != DialogResult.OK)
+                return;
+
+            try
+            {
+                selectedWallpaperPath = Store.SaveWallpaperCopy(ofd.FileName);
+                wallStatus.Text = Path.GetFileName(ofd.FileName);
+                clearWallBtn.Visible = true;
+            }
+            catch (Exception ex)
+            {
+                UI.Error(this, ex);
+            }
+        };
+
+        clearWallBtn.Click += (_, _) =>
+        {
+            selectedWallpaperPath = "";
+            wallStatus.Text = "Online HD (shuffled)";
+            clearWallBtn.Visible = false;
+        };
+
+        wallpaperPanel.Controls.AddRange([uploadBtn, clearWallBtn, wallStatus]);
+        table.Controls.Add(wallpaperLabel, 0, 17);
+        table.Controls.Add(wallpaperPanel, 1, 17);
+
+        // Row 18: Show desktop toggle
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+        var showDesktopToggle = new ToggleSwitch
+        {
+            Checked = current?.ShowDesktop ?? false,
+            Anchor = AnchorStyles.Left
+        };
+        table.Controls.Add(
+            new Label { Text = "Show desktop:", Anchor = AnchorStyles.Left, AutoSize = true },
+            0, 18);
+        table.Controls.Add(showDesktopToggle, 1, 18);
+
+        // Row 19: Close after 20 seconds toggle (only visible when Show desktop is enabled)
+        var closeDesktop20sRowStyle = new RowStyle(SizeType.Absolute, 32);
+        table.RowStyles.Add(closeDesktop20sRowStyle);
+        var closeDesktop20sLabel = new Label
+        {
+            Text = "Close after 20 seconds:",
+            Anchor = AnchorStyles.Left,
+            AutoSize = true
+        };
+        var closeDesktop20sToggle = new ToggleSwitch
+        {
+            Checked = (current?.ShowDesktop ?? false) && (current?.CloseDesktopAfter20s ?? false),
+            Anchor = AnchorStyles.Left
+        };
+        table.Controls.Add(closeDesktop20sLabel, 0, 19);
+        table.Controls.Add(closeDesktop20sToggle, 1, 19);
+
+        // Row 20: Note
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+        var note = new Label
+        {
+            Text = "Country accepts a name or ISO code.",
+            ForeColor = Color.DimGray,
+            AutoSize = true
+        };
+        table.Controls.Add(note, 0, 20);
+        table.SetColumnSpan(note, 2);
+
+        // Row 21: Buttons
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+        var save = new Button { Text = "Save", AutoSize = true };
+        var cancel = new Button
+        {
+            Text = "Cancel",
+            AutoSize = true,
+            DialogResult = DialogResult.Cancel
+        };
+
+        var buttons = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true
+        };
+        buttons.Controls.AddRange([save, cancel]);
+        table.Controls.Add(buttons, 1, 21);
+
+        void UpdateConditionalRows()
+        {
+            bool showFullSelf = selfToggle.Checked;
+            if (!showFullSelf)
+                fullSelfToggle.Checked = false;
+            fullSelfLabel.Visible = fullSelfToggle.Visible = showFullSelf;
+            fullSelfRowStyle.Height = showFullSelf ? 32 : 0;
+
+            bool showLogin = loginToggle.Checked;
+            bool showDesktop = showDesktopToggle.Checked;
+            if (!showDesktop)
+                closeDesktop20sToggle.Checked = false;
+            bool showOsAndWall = showLogin || showDesktop;
+
+            autoCloseLabel.Visible = autoCloseToggle.Visible = showLogin;
+            versionLabel.Visible = versionCombo.Visible = showOsAndWall;
+            loginNameLabel.Visible = loginNameBox.Visible = showLogin;
+            loginPwdLabel.Visible = loginPwdBox.Visible = showLogin;
+            wallpaperLabel.Visible = wallpaperPanel.Visible = showOsAndWall;
+            closeDesktop20sLabel.Visible = closeDesktop20sToggle.Visible = showDesktop;
+
+            autoCloseRowStyle.Height = showLogin ? 32 : 0;
+            versionRowStyle.Height = showOsAndWall ? 32 : 0;
+            loginNameRowStyle.Height = showLogin ? 32 : 0;
+            loginPwdRowStyle.Height = showLogin ? 32 : 0;
+            wallpaperRowStyle.Height = showOsAndWall ? 36 : 0;
+            closeDesktop20sRowStyle.Height = showDesktop ? 32 : 0;
+
+            int height = 520
+                + (showFullSelf ? 32 : 0)
+                + (showLogin ? 96 : 0)
+                + (showOsAndWall ? 68 : 0)
+                + (showDesktop ? 32 : 0);
+            ClientSize = new Size(524, height);
+        }
+
+        selfToggle.CheckedChanged += (_, _) => UpdateConditionalRows();
+        loginToggle.CheckedChanged += (_, _) => UpdateConditionalRows();
+        showDesktopToggle.CheckedChanged += (_, _) => UpdateConditionalRows();
+
+        Controls.Add(table);
+        UpdateConditionalRows();
+
+        AcceptButton = save;
+        CancelButton = cancel;
+
+        save.Click += (_, _) =>
+        {
+            var v = fields
+                .Select(f => f.Text.Trim())
+                .ToArray();
+
+            if (!IPAddress.TryParse(v[0], out var address))
+            {
+                MessageBox.Show(
+                    this,
+                    "Enter a valid IPv4 or IPv6 address.");
+
+                fields[0].Focus();
+
+                return;
+            }
+
+            Result = new Device
+            {
+                IP = address.ToString(),
+                Tag = v[1],
+                UserPC = v[2],
+                Version = v[3],
+                Status = v[4],
+                UserStatus = v[5],
+                Country = v[6],
+                OS = v[7],
+                AccountType = v[8],
+                Glitch = glitchToggle.Checked,
+                SelfDesktop = selfToggle.Checked,
+                FullSelf = selfToggle.Checked && fullSelfToggle.Checked,
+                ShowLoginScreen = loginToggle.Checked,
+                AutoCloseLogin = loginToggle.Checked && autoCloseToggle.Checked,
+                LoginWindowsVersion = versionCombo.SelectedItem?.ToString() ?? "Windows 10",
+                LoginDisplayName = loginNameBox.Text.Trim(),
+                LoginPassword = string.IsNullOrEmpty(loginPwdBox.Text) ? "Bradon123" : loginPwdBox.Text,
+                LoginWallpaperPath = selectedWallpaperPath,
+                ShowDesktop = showDesktopToggle.Checked,
+                CloseDesktopAfter20s = showDesktopToggle.Checked && closeDesktop20sToggle.Checked
+            };
+
+            DialogResult = DialogResult.OK;
+            Close();
+        };
+    }
+}
+internal sealed class InsightsWindow : Form
+{
+    private readonly Func<int> count;
+
+    private readonly Func<string[]> events;
+
+    private readonly System.Windows.Forms.Timer timer =
+        new();
+
+    private readonly Random random = new();
+
+    private readonly RichTextBox code =
+        Pane(
+            Color.FromArgb(239, 253, 234),
+            Color.DarkGreen);
+
+    private readonly RichTextBox hex =
+        Pane(
+            Color.FromArgb(224, 238, 255),
+            Color.Navy);
+
+    private readonly TextBox activity =
+        new()
+        {
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Vertical,
+            BackColor = Color.White
+        };
+
+    private readonly DataGridView table =
+        new()
+        {
+            Dock = DockStyle.Fill,
+            ReadOnly = true,
+            AllowUserToAddRows = false,
+            AllowUserToDeleteRows = false,
+
+            AutoSizeColumnsMode =
+                DataGridViewAutoSizeColumnsMode.Fill,
+
+            BackgroundColor =
+                Color.FromArgb(239, 253, 234),
+
+            RowHeadersVisible = false
+        };
+
+    private readonly Label header =
+        new()
+        {
+            Dock = DockStyle.Top,
+            Height = 28,
+
+            TextAlign =
+                ContentAlignment.MiddleLeft,
+
+            Padding = new Padding(8, 0, 0, 0),
+
+            ForeColor = Color.DarkGreen
+        };
+
+    private readonly string[] modules =
+    [
+        "READ_CLIENT_DATA",
+        "VALIDATE_ADDRESS",
+        "FORMAT_RECORD",
+        "HASH_CLIENT",
+        "CHECK_SCHEMA",
+        "EXPORT_PREVIEW",
+        "PARSE_LOG",
+        "UPDATE_DISPLAY",
+        "VERIFY_COUNT",
+        "SORT_RECORDS",
+        "CHECK_DUPLICATES",
+        "RENDER_TABLE"
+    ];
+
+    private static RichTextBox Pane(
+        Color background,
+        Color foreground) =>
+        new()
+        {
+            Dock = DockStyle.Fill,
+            ReadOnly = true,
+            WordWrap = false,
+            BackColor = background,
+            ForeColor = foreground,
+            Font = new Font("Consolas", 10F),
+            BorderStyle = BorderStyle.FixedSingle,
+            DetectUrls = false
+        };
+
+    public InsightsWindow(
+        Func<int> deviceCount,
+        Func<string[]> eventSource)
+    {
+        count = deviceCount;
+        events = eventSource;
+
+        UI.Style(
+            this,
+            "View insights — live clients",
+            1040,
+            720);
+
+        var toolbar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 38,
+            Padding = new Padding(5),
+            BackColor = SystemColors.Control
+        };
+
+        var pause = new Button
+        {
+            Text = "Pause",
+            AutoSize = true
+        };
+
+        var refresh = new Button
+        {
+            Text = "Refresh now",
+            AutoSize = true
+        };
+
+        var close = new Button
+        {
+            Text = "Close",
+            AutoSize = true
+        };
+
+        toolbar.Controls.AddRange(
+            [pause, refresh, close]);
+
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 3,
+            BackColor = Color.White
+        };
+
+        layout.ColumnStyles.Add(
+            new ColumnStyle(SizeType.Percent, 52));
+
+        layout.ColumnStyles.Add(
+            new ColumnStyle(SizeType.Percent, 48));
+
+        layout.RowStyles.Add(
+            new RowStyle(SizeType.Percent, 45));
+
+        layout.RowStyles.Add(
+            new RowStyle(SizeType.Percent, 35));
+
+        layout.RowStyles.Add(
+            new RowStyle(SizeType.Percent, 20));
+
+        table.Columns.Add("slot", "Slot");
+        table.Columns.Add("id", "Client ID");
+        table.Columns.Add("value", "Client value");
+
+        layout.Controls.Add(code, 0, 0);
+
+        layout.SetRowSpan(code, 2);
+
+        layout.Controls.Add(table, 1, 0);
+
+        layout.Controls.Add(hex, 1, 1);
+
+        var group = new GroupBox
+        {
+            Text =
+                "Live clients & client connections",
+
+            Dock = DockStyle.Fill
+        };
+
+        group.Controls.Add(activity);
+
+        layout.Controls.Add(group, 0, 2);
+
+        layout.SetColumnSpan(group, 2);
+
+        Controls.Add(layout);
+        Controls.Add(header);
+        Controls.Add(toolbar);
+
+        pause.Click += (_, _) =>
+        {
+            if (timer.Enabled)
+            {
+                timer.Stop();
+                pause.Text = "Resume";
+            }
+            else
+            {
+                UpdateFrame();
+                timer.Start();
+                pause.Text = "Pause";
+            }
+        };
+
+        refresh.Click += (_, _) =>
+            UpdateFrame();
+
+        close.Click += (_, _) =>
+            Close();
+
+        timer.Tick += (_, _) =>
+            UpdateFrame();
+
+        FormClosed += (_, _) =>
+        {
+            timer.Stop();
+            timer.Dispose();
+        };
+
+        UpdateFrame();
+
+        timer.Start();
+    }
+
+    private void UpdateFrame()
+    {
+        timer.Interval = random.Next(2000, 3001);
+
+        header.Text =
+            "LIVE CLIENTS — " +
+            "client connections & client data | " +
+            $"{DateTime.Now:HH:mm:ss} | " +
+            $"Live clients: {count()}";
+
+        var text = new StringBuilder(
+            "// LIVE CLIENT DIAGNOSTICS\n\n" +
+            "void register_client_diagnostics()\n" +
+            "{\n" +
+            "    // Active client modules\n");
+
+        table.Rows.Clear();
+
+        for (int i = 0; i < modules.Length; i++)
+        {
+            int value = random.Next(0, 65536);
+
+            text.AppendLine(
+                $"    register_client({modules[i]}, 0x{value:X4});");
+
+            if (i < 8)
+            {
+                table.Rows.Add(
+                    i.ToString(),
+                    $"0x{i + 16:X2}",
+                    $"0x{value:X4}");
+            }
+        }
+
+        text.AppendLine(
+            "}\n\n" +
+            "// Live clients & client connections.\n" +
+            "// Client data stream active.");
+
+        code.Text = text.ToString();
+
+        var bytes = new StringBuilder(
+            "CLIENT DATA BUFFER\n\n");
+
+        for (int row = 0; row < 10; row++)
+        {
+            byte[] data = new byte[16];
+
+            random.NextBytes(data);
+
+            bytes.AppendLine(
+                $"{row * 16:X8}  " +
+                string.Join(
+                    " ",
+                    data.Select(b => b.ToString("X2"))));
+        }
+
+        hex.Text = bytes.ToString();
+
+        activity.Lines = events();
     }
 }
