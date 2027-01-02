@@ -43,6 +43,16 @@ internal static class Program
 internal static class CliRunner
 {
     private const int AttachParentProcess = -1;
+    private const int StdInputHandle = -10;
+    private const int StdOutputHandle = -11;
+    private const int StdErrorHandle = -12;
+    private const uint GenericRead = 0x80000000;
+    private const uint GenericWrite = 0x40000000;
+    private const uint FileShareRead = 0x00000001;
+    private const uint FileShareWrite = 0x00000002;
+    private const uint OpenExisting = 3;
+    private const uint FileTypeDisk = 0x0001;
+    private const uint FileTypePipe = 0x0003;
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool AttachConsole(int dwProcessId);
@@ -50,9 +60,67 @@ internal static class CliRunner
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool FreeConsole();
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GetStdHandle(int nStdHandle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetStdHandle(int nStdHandle, IntPtr hHandle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint GetFileType(IntPtr hFile);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile);
+
+    private static bool TryAttachParentConsole()
+    {
+        IntPtr existingOut = GetStdHandle(StdOutputHandle);
+        if (existingOut != IntPtr.Zero && existingOut != new IntPtr(-1))
+        {
+            uint fileType = GetFileType(existingOut);
+            if (fileType == FileTypeDisk || fileType == FileTypePipe)
+                return false;
+        }
+
+        if (!AttachConsole(AttachParentProcess))
+            return false;
+
+        IntPtr hOut = CreateFileW("CONOUT$", GenericRead | GenericWrite, FileShareRead | FileShareWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+        if (hOut != IntPtr.Zero && hOut != new IntPtr(-1))
+        {
+            SetStdHandle(StdOutputHandle, hOut);
+            SetStdHandle(StdErrorHandle, hOut);
+        }
+
+        IntPtr hIn = CreateFileW("CONIN$", GenericRead | GenericWrite, FileShareRead | FileShareWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+        if (hIn != IntPtr.Zero && hIn != new IntPtr(-1))
+        {
+            SetStdHandle(StdInputHandle, hIn);
+        }
+
+        try
+        {
+            Console.SetOut(new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true });
+            Console.SetError(new StreamWriter(Console.OpenStandardError()) { AutoFlush = true });
+            Console.SetIn(new StreamReader(Console.OpenStandardInput()));
+        }
+        catch
+        {
+        }
+
+        return true;
+    }
+
     public static int Run(string[] args)
     {
-        bool attached = !Console.IsOutputRedirected && AttachConsole(AttachParentProcess);
+        bool attached = TryAttachParentConsole();
 
         try
         {
@@ -260,7 +328,17 @@ internal static class CliRunner
         var sb = new StringBuilder();
         while (true)
         {
-            ConsoleKeyInfo key = Console.ReadKey(intercept: true);
+            ConsoleKeyInfo key;
+            try
+            {
+                key = Console.ReadKey(intercept: true);
+            }
+            catch
+            {
+                return (Console.ReadLine() ?? "").TrimEnd('
+', '
+');
+            }
             if (key.Key == ConsoleKey.Enter)
             {
                 Console.WriteLine();
