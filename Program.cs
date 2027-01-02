@@ -4826,7 +4826,7 @@ internal sealed class FileManagerWindow : Form
             }
             else
             {
-                UI.Details(this, entry.Name, entry.PreviewText);
+                MessageBox.Show(this, entry.PreviewText, entry.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
         }
     }
