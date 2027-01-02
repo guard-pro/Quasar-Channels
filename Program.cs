@@ -335,9 +335,7 @@ internal static class CliRunner
             }
             catch
             {
-                return (Console.ReadLine() ?? "").TrimEnd('
-', '
-');
+                return (Console.ReadLine() ?? "").TrimEnd('\r', '\n');
             }
             if (key.Key == ConsoleKey.Enter)
             {
